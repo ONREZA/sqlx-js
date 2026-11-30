@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import ts from "typescript";
+import ts, { type Ts } from "../src/typescript-api";
 import { findSourceFiles, scanFile } from "../src/scan/scanner";
 import { fingerprint, type CacheEntry } from "../src/cache";
 import { containsUnknownType } from "../src/type-inspection";
@@ -41,7 +41,7 @@ for (const file of findSourceFiles(root)) {
       }
     }
   }
-  const visit = (node: ts.Node) => {
+  const visit = (node: Ts.Node) => {
     if (ts.isCallExpression(node)) {
       if (ts.isIdentifier(node.expression) && aliases.has(node.expression.text)) unsafeCalls++;
       if (

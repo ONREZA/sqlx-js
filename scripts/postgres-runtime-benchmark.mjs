@@ -179,12 +179,12 @@ function median(values) {
   return percentile(sorted, 0.5);
 }
 
-function mixedRowsSummary(rows) {
+function mixedRowsSummary(rows, unwrapJson = (value) => value.value) {
   const first = rows[0];
   return {
     rows: rows.length,
     textLength: first.text_value.length,
-    jsonKind: first.json_value.value.kind,
+    jsonKind: unwrapJson(first.json_value).kind,
     bytesLength: first.bytes_value.length,
     arrayLength: first.array_value.length,
     bigint: String(first.bigint_value),
@@ -273,6 +273,9 @@ async function postgresJsAdapter(databaseUrl, max, name, maxPipeline) {
     max,
     max_pipeline: maxPipeline,
     prepare: false,
+    query_timeout: 0,
+    queue_timeout: 0,
+    types: { bigint: postgres.BigInt },
     connection: { application_name: name },
   });
   await sql.unsafe("SELECT 1");
@@ -281,7 +284,7 @@ async function postgresJsAdapter(databaseUrl, max, name, maxPipeline) {
     rows100: async () => (await sql.unsafe(
       "SELECT generate_series(1, 100)::int4 AS value",
     )).length,
-    mixedRows: async () => mixedRowsSummary(await sql.unsafe(mixedRowsQuery)),
+    mixedRows: async () => mixedRowsSummary(await sql.unsafe(mixedRowsQuery), (value) => value),
     transaction: async (value) => await sql.begin(async (tx) => {
       const first = await tx.unsafe("SELECT $1::int4 AS value", [value]);
       const second = await tx.unsafe("SELECT $1::int4 AS value", [value + 1]);

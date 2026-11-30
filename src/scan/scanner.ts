@@ -1,4 +1,4 @@
-import ts from "typescript";
+import ts, { type Ts } from "../typescript-api";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseProfiles, ScanConfig } from "../config";
@@ -58,7 +58,7 @@ const DEFAULT_SQLX_MODULES = ["@onreza/sqlx-js"];
 const EXT = /\.(ts|tsx|mts|cts)$/;
 const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"];
 
-function formatConfigError(error: ts.Diagnostic): string {
+function formatConfigError(error: Ts.Diagnostic): string {
   return ts.flattenDiagnosticMessageText(error.messageText, "\n");
 }
 
@@ -119,7 +119,7 @@ type CalleeClassification = {
   execution?: ClientExecution;
 };
 
-function classifySqlRoot(expression: ts.Expression, scope: ScopeState): CalleeClassification | null {
+function classifySqlRoot(expression: Ts.Expression, scope: ScopeState): CalleeClassification | null {
   const callee = unwrapExpression(expression);
   let binding: SqlBinding | ClientBinding | undefined;
   if (ts.isIdentifier(callee)) {
@@ -143,14 +143,14 @@ function classifySqlRoot(expression: ts.Expression, scope: ScopeState): CalleeCl
   };
 }
 
-function classifyWithCall(callee: ts.CallExpression, scope: ScopeState): CalleeClassification | null {
+function classifyWithCall(callee: Ts.CallExpression, scope: ScopeState): CalleeClassification | null {
   const expression = unwrapExpression(callee.expression);
   if (!ts.isPropertyAccessExpression(expression) || expression.name.text !== "with") return null;
   const classified = classifyCallee(expression.expression, scope);
   return classified?.kind === "inline" ? classified : null;
 }
 
-function classifyCallee(expression: ts.Expression, scope: ScopeState): CalleeClassification | null {
+function classifyCallee(expression: Ts.Expression, scope: ScopeState): CalleeClassification | null {
   const callee = unwrapExpression(expression);
   if (ts.isCallExpression(callee)) return classifyWithCall(callee, scope);
   const root = classifySqlRoot(callee, scope);
@@ -180,10 +180,10 @@ function classifyCallee(expression: ts.Expression, scope: ScopeState): CalleeCla
 
 type DefinitionClassification = {
   cardinality: Cardinality;
-  profileArgs?: ts.NodeArray<ts.Expression>;
+  profileArgs?: Ts.NodeArray<Ts.Expression>;
 };
 
-function isDefinitionFactory(expression: ts.Expression, scope: ScopeState): boolean {
+function isDefinitionFactory(expression: Ts.Expression, scope: ScopeState): boolean {
   const callee = unwrapExpression(expression);
   if (ts.isIdentifier(callee)) return scope.get(callee.text)?.kind === "queryFactory";
   if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "defineQuery") return false;
@@ -191,7 +191,7 @@ function isDefinitionFactory(expression: ts.Expression, scope: ScopeState): bool
   return ts.isIdentifier(receiver) && scope.get(receiver.text)?.kind === "namespace";
 }
 
-function classifyDefinitionCallee(expression: ts.Expression, scope: ScopeState): DefinitionClassification | null {
+function classifyDefinitionCallee(expression: Ts.Expression, scope: ScopeState): DefinitionClassification | null {
   const callee = unwrapExpression(expression);
   if (isDefinitionFactory(callee, scope)) return { cardinality: "many" };
   if (!ts.isPropertyAccessExpression(callee)) return null;
@@ -217,7 +217,7 @@ export function scanFile(
 ): QueryCallSite[] {
   const text = readFileSync(absPath, "utf8");
   const source = ts.createSourceFile(absPath, text, ts.ScriptTarget.ESNext, false, scriptKind(absPath));
-  const parseDiagnostics = (source as ts.SourceFile & { parseDiagnostics?: readonly ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];
+  const parseDiagnostics = (source as Ts.SourceFile & { parseDiagnostics?: readonly Ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];
   const parseError = parseDiagnostics.find((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
   if (parseError) {
     const start = parseError.start ?? 0;
@@ -228,7 +228,7 @@ export function scanFile(
 
   const configuredProfiles = new Set(profileNames);
   const transactionOnlyProfiles = new Set(transactionOnlyProfileNames);
-  const here = (node: ts.Node) => {
+  const here = (node: Ts.Node) => {
     const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
     return { line: line + 1, column: character + 1 };
   };
@@ -295,8 +295,8 @@ export function scanFile(
   const out: QueryCallSite[] = [];
 
   const recordInline = (
-    first: ts.Node,
-    args: ts.NodeArray<ts.Expression>,
+    first: Ts.Node,
+    args: Ts.NodeArray<Ts.Expression>,
     cardinality: Cardinality,
     profiles?: string[],
     execution?: ClientExecution,
@@ -331,10 +331,10 @@ export function scanFile(
   };
 
   const recordDefinition = (
-    args: ts.NodeArray<ts.Expression>,
-    callee: ts.Node,
+    args: Ts.NodeArray<Ts.Expression>,
+    callee: Ts.Node,
     cardinality: Cardinality,
-    profileArgs?: ts.NodeArray<ts.Expression>,
+    profileArgs?: Ts.NodeArray<Ts.Expression>,
   ): boolean => {
     if (args.length < 1 || args.length > 3) {
       const pos = here(callee);
@@ -444,9 +444,9 @@ export function scanFile(
   };
 
   const recordFile = (
-    first: ts.Node,
-    args: ts.NodeArray<ts.Expression>,
-    callee: ts.Node,
+    first: Ts.Node,
+    args: Ts.NodeArray<Ts.Expression>,
+    callee: Ts.Node,
     cardinality: Cardinality,
     profiles?: string[],
     execution?: ClientExecution,
@@ -540,7 +540,7 @@ export function scanFile(
     };
   });
 
-  const visit = (node: ts.Node) => {
+  const visit = (node: Ts.Node) => {
     const scope = scopes.at(node);
     if (ts.isVariableDeclaration(node)) scopes.resolveDeclaration(node);
     if (ts.isCallExpression(node)) {
@@ -598,7 +598,7 @@ export function scanFile(
   return out;
 }
 
-function scriptKind(path: string): ts.ScriptKind {
+function scriptKind(path: string): Ts.ScriptKind {
   switch (extname(path).toLowerCase()) {
     case ".tsx": return ts.ScriptKind.TSX;
     case ".mts":

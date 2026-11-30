@@ -14,7 +14,7 @@ pre-commit:
   commands:
     typecheck:
       glob: "*.{ts,tsx}"
-      run: bunx tsc --noEmit
+      run: bun run test:typecheck
 
 pre-push:
   commands:

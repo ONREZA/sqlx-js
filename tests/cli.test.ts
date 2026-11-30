@@ -418,7 +418,7 @@ test("CLI init scaffolds project files and is idempotent without DATABASE_URL", 
     expect(tsconfig.include).toContain("sqlx-js-env.d.ts");
     expect(tsconfig.include).toContain("db.ts");
     expect(tsconfig.compilerOptions.resolveJsonModule).toBe(true);
-    const typecheck = spawnSync(join(repoRoot, "node_modules/.bin/tsc"), ["-p", root], {
+    const typecheck = spawnSync("node", [join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", root], {
       encoding: "utf8",
     });
     expect(typecheck.stderr + typecheck.stdout).toBe("");
@@ -499,7 +499,7 @@ test("CLI init scaffolds a native Temporal boundary without a polyfill package",
     );
     const tsconfig = JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8"));
     expect(tsconfig.compilerOptions.lib).toBeUndefined();
-    const typecheck = spawnSync(join(repoRoot, "node_modules/.bin/tsc"), ["-p", root], {
+    const typecheck = spawnSync("node", [join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", root], {
       encoding: "utf8",
     });
     expect(typecheck.stderr + typecheck.stdout).toBe("");

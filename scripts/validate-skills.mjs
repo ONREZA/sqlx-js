@@ -126,6 +126,7 @@ if (existsSync(setupChecklistPath)) {
   )?.[1];
   const packageMetadata = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
   const typescriptPeer = packageMetadata.peerDependencies?.typescript;
+  const classicTypeScriptPeer = packageMetadata.peerDependencies?.["@typescript/typescript6"];
 
   if (!fallbackProvider) {
     errors.push("src/commands/init.ts: default Temporal provider is not discoverable");
@@ -137,6 +138,9 @@ if (existsSync(setupChecklistPath)) {
   }
   if (!typescriptPeer || !setupChecklist.includes(`"typescript@${typescriptPeer}"`)) {
     errors.push(`${setupChecklistPath}: TypeScript install must match the package peer range`);
+  }
+  if (!classicTypeScriptPeer || !setupChecklist.includes(`"@typescript/typescript6@${classicTypeScriptPeer}"`)) {
+    errors.push(`${setupChecklistPath}: TypeScript compiler API install must match the package peer range`);
   }
 }
 

@@ -1,8 +1,8 @@
-import ts from "typescript";
+import ts, { type Ts } from "./typescript-api";
 
 const unknownTypeCache = new Map<string, boolean>();
 
-function isExistentialSqlxJson(node: ts.Node): boolean {
+function isExistentialSqlxJson(node: Ts.Node): boolean {
   if (!ts.isImportTypeNode(node)) return false;
   if (!ts.isLiteralTypeNode(node.argument) || !ts.isStringLiteral(node.argument.literal)) return false;
   if (node.argument.literal.text !== "@onreza/sqlx-js") return false;
@@ -15,7 +15,7 @@ export function containsUnknownType(type: string): boolean {
   if (cached !== undefined) return cached;
   const source = ts.createSourceFile("sqlx-js-type.ts", `type SqlxJsType = ${type};`, ts.ScriptTarget.Latest, true);
   let found = false;
-  const visit = (node: ts.Node): void => {
+  const visit = (node: Ts.Node): void => {
     if (isExistentialSqlxJson(node)) return;
     if (node.kind === ts.SyntaxKind.UnknownKeyword) {
       found = true;

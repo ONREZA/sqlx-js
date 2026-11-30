@@ -4,7 +4,7 @@
 
 - PostgreSQL 16 or newer.
 - Node.js 24+, Bun 1.4+, or Deno 2.9+.
-- TypeScript 6.x for scanning commands.
+- TypeScript 6.x or TypeScript 7.x with `@typescript/typescript6` for scanning commands.
 - ES2025 or newer runtime semantics.
 - ESM project configuration.
 
@@ -12,12 +12,17 @@
 
 ```bash
 npm install @onreza/sqlx-js temporal-polyfill
-npm install --save-dev "typescript@>=6 <7"
+npm install --save-dev "typescript@>=6 <8" "@typescript/typescript6@^6.0.2"
 
 # or
 bun add @onreza/sqlx-js temporal-polyfill
-bun add --dev "typescript@>=6 <7"
+bun add --dev "typescript@>=6 <8" "@typescript/typescript6@^6.0.2"
 ```
+
+Keep the installed compiler in existing TypeScript 6 projects. With TypeScript
+7, `@typescript/typescript6` supplies the source-scanning API. Run
+`node node_modules/typescript/bin/tsc` to select the project's compiler
+directly when both versions are installed.
 
 The default `sqlx-js init` scaffold imports the adaptive fallback. Omit
 `temporal-polyfill` only when every target runtime exposes native Temporal, and

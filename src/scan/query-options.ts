@@ -1,4 +1,4 @@
-import ts from "typescript";
+import ts, { type Ts } from "../typescript-api";
 import type { QueryResultAssertions, QueryValidationExpectation } from "../query";
 
 export type ScannedQueryOptions = {
@@ -9,10 +9,10 @@ export type ScannedQueryOptions = {
   temporalReason?: string;
 };
 
-type Fail = (node: ts.Node, message: string) => never;
+type Fail = (node: Ts.Node, message: string) => never;
 
 export function parseQueryDefinitionOptions(
-  node: ts.Expression | undefined,
+  node: Ts.Expression | undefined,
   paramNames: readonly string[],
   positionalCount: number,
   queryName: string | undefined,
@@ -57,7 +57,7 @@ export function parseQueryDefinitionOptions(
   return result;
 }
 
-function parseResultAssertions(node: ts.Expression, fail: Fail): QueryResultAssertions {
+function parseResultAssertions(node: Ts.Expression, fail: Fail): QueryResultAssertions {
   if (!ts.isObjectLiteralExpression(node)) {
     fail(node, "defineQuery() resultAssertions must be an object literal");
   }
@@ -92,7 +92,7 @@ function parseResultAssertions(node: ts.Expression, fail: Fail): QueryResultAsse
 }
 
 function parseTemporalOptions(
-  node: ts.Expression,
+  node: Ts.Expression,
   queryName: string | undefined,
   fail: Fail,
 ): { mode: "allow" | "reject"; reason?: string } {
@@ -118,7 +118,7 @@ function parseTemporalOptions(
       "defineQuery() temporal.timestampWithoutTimeZone must be \"reject\" or { allow: true, reason: string }",
     );
   }
-  const values = new Map<string, ts.Expression>();
+  const values = new Map<string, Ts.Expression>();
   for (const nested of property.initializer.properties) {
     if (!ts.isPropertyAssignment(nested)) {
       fail(nested, "defineQuery() temporal allow must use property assignments");
@@ -145,7 +145,7 @@ function parseTemporalOptions(
 }
 
 function parseNullableParams(
-  node: ts.Expression,
+  node: Ts.Expression,
   paramNames: readonly string[],
   positionalCount: number,
   fail: Fail,
@@ -180,7 +180,7 @@ function parseNullableParams(
   return indexes.sort((a, b) => a - b);
 }
 
-function propertyName(node: ts.PropertyName, fail: Fail): string {
+function propertyName(node: Ts.PropertyName, fail: Fail): string {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
   return fail(node, "defineQuery() option names must be identifiers or string literals");
 }

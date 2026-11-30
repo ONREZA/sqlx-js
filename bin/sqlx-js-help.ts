@@ -156,12 +156,13 @@ export function helpText(version: string, scope: HelpScope, args: string[] = [])
     "pgschema:install": `usage: sqlx-js pgschema install [--frozen] [--root <dir>]
 
   Install and checksum the pgschema binary locked by pgschema.lock.json. When
-  the lock is missing, resolve the latest compatible >=1.12 <1.13 release,
-  install it, and create the lock. --frozen requires an existing lock.`,
+  the lock is missing, resolve the latest compatible stable release, install
+  it, and create the lock. --frozen requires an existing lock.`,
     "pgschema:update": `usage: sqlx-js pgschema update --patch [--root <dir>]
 
-  Resolve the latest stable >=1.12 <1.13 release, install its binary, and
-  atomically update pgschema.lock.json with every supported platform digest.`,
+  Resolve the latest compatible stable release within the locked minor line
+  (or the latest compatible stable release when the lock is missing).
+  Install its binary and atomically update pgschema.lock.json.`,
     "pgschema:exec": `usage: sqlx-js pgschema exec [--root <dir>] -- <pgschema args>
 
   Run the checksum-verified managed binary, or schema.command, directly from the

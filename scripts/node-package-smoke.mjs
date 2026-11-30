@@ -30,8 +30,11 @@ try {
   const filename = npmPackFilename(pack);
   writeFileSync(join(temp, "package.json"), JSON.stringify({ type: "module", private: true }));
   run("npm", ["install", join(temp, filename), "--ignore-scripts", "--no-package-lock", "--no-audit", "--no-fund"], temp);
-  if (existsSync(join(temp, "node_modules/typescript"))) {
-    throw new Error("packed runtime unexpectedly installed the omitted TypeScript peer");
+  if (
+    existsSync(join(temp, "node_modules/typescript"))
+    || existsSync(join(temp, "node_modules/@typescript/typescript6"))
+  ) {
+    throw new Error("packed runtime unexpectedly installed a TypeScript peer");
   }
   writeFileSync(join(temp, "types.ts"), `
     import {
@@ -442,18 +445,50 @@ try {
       + `stderr=${JSON.stringify(bunConfig.stderr)}`,
     );
   }
-  const missingTypeScript = spawnSync("node", [cliPath, "prepare", "--check", "--root", temp], {
+  const missingTypeScript = spawnSync("node", [cliPath, "prepare", "--check", "--json", "--root", temp], {
     cwd: temp,
     encoding: "utf8",
     env: process.env,
   });
-  if (missingTypeScript.status !== 2 || !missingTypeScript.stderr.includes("TypeScript is required for source scanning")) {
+  const missingTypeScriptReport = missingTypeScript.status === 2 && !missingTypeScript.stderr
+    ? JSON.parse(missingTypeScript.stdout)
+    : undefined;
+  if (
+    missingTypeScriptReport?.formatVersion !== 1
+    || missingTypeScriptReport.ok !== false
+    || missingTypeScriptReport.diagnostics?.[0]?.phase !== "config"
+    || !missingTypeScriptReport.diagnostics[0].message.includes("TypeScript 6 compiler API")
+  ) {
     throw new Error("packed prepare does not report the missing optional TypeScript peer");
   }
   const migrationCheck = JSON.parse(run("node", [cliPath, "migrate", "check", "--root", temp, "--json"], temp));
   if (migrationCheck.ok !== true) throw new Error("packed offline migration check failed without the TypeScript peer");
   const diagnosticsHelp = run("node", [join(packageRoot, packageJson.bin["sqlx-js-diagnostics"]), "--help"], temp);
   if (!diagnosticsHelp.includes("usage: sqlx-js-diagnostics")) throw new Error("packed diagnostics CLI help is unavailable");
+
+  const scannerRoot = join(temp, "scanner");
+  mkdirSync(scannerRoot);
+  writeFileSync(join(scannerRoot, "query.ts"), [
+    'import { defineQuery } from "@onreza/sqlx-js";',
+    'export const probe = defineQuery.one("SELECT 97::int4 AS compiler_probe");',
+  ].join("\n"));
+  for (const packages of [
+    ["typescript@>=6 <7"],
+    ["typescript@^7.0.2", "@typescript/typescript6@^6.0.2"],
+  ]) {
+    run("npm", ["install", ...packages, "--ignore-scripts", "--no-package-lock", "--no-audit", "--no-fund"], temp);
+    if (packages.length === 1) {
+      if (existsSync(join(temp, "node_modules/@typescript/typescript6"))) {
+        throw new Error("packed TypeScript 6 smoke unexpectedly installed the classic compatibility package");
+      }
+      run(process.execPath, [join(temp, "node_modules/typescript/bin/tsc"), "-p", join(temp, "tsconfig.json")], temp);
+    }
+    const report = JSON.parse(run("node", [cliPath, "prepare", "--strict-inference", "--json", "--root", scannerRoot], temp));
+    if (report.ok !== true || report.sites !== 1 || report.entries !== 1) {
+      throw new Error(`packed prepare did not validate the probe using ${packages.join(" and ")}`);
+    }
+    process.stdout.write(`packed prepare ok using ${packages.join(" and ")}\n`);
+  }
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

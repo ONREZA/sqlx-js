@@ -6,10 +6,10 @@ Install sqlx-js, choose a schema workflow, connect PostgreSQL, and generate the 
 
 ```bash
 npm install @onreza/sqlx-js temporal-polyfill
-npm install --save-dev "typescript@>=6 <7"
+npm install --save-dev "typescript@>=6 <8" "@typescript/typescript6@^6.0.2"
 # or
 bun add @onreza/sqlx-js temporal-polyfill
-bun add --dev "typescript@>=6 <7"
+bun add --dev "typescript@>=6 <8" "@typescript/typescript6@^6.0.2"
 ```
 
 The adaptive fallback is optional when every target runtime exposes native
@@ -25,10 +25,13 @@ Temporal lib reference that preserves the project's implicit libraries.
 
 Node.js 24, Bun 1.4, or Deno 2.9 and PostgreSQL 16 or newer are required. The
 package ships ESM only, targets ES2025, and does not support CommonJS consumers.
-TypeScript 6.x is an optional peer so production-only installs do not pull the
-compiler into the application image; source scanning commands (`prepare`,
-`queries`, `doctor`, `ci`, `dev`, and `verify`) require it in development
-dependencies.
+Source-scanning commands (`prepare`, `queries`, `doctor`, `ci`, `json audit`,
+`dev`, and `verify`) use the TypeScript 6 compiler API. An existing TypeScript
+6.x development dependency provides that API directly. With TypeScript 7.x,
+install Microsoft's `@typescript/typescript6` package for the API. Run
+`node node_modules/typescript/bin/tsc` to invoke TypeScript 7 explicitly when
+the package manager links `tsc` to the adapter's TypeScript 6 dependency. Both
+peers are optional, so production-only installs can omit the compiler tooling.
 
 The package installs `sqlx-js` and `sqlx-js-diagnostics` binaries. Examples
 below use the local `sqlx-js` binary; invoke it through a package script,
@@ -150,9 +153,9 @@ The managed pgschema workflow supports Linux and macOS. On Windows, run
 sqlx-js under WSL/Linux/macOS or use built-in migrations.
 
 `pgschema install` creates a missing project lock from the latest stable
-`>=1.13 <1.14` release. Commit `pgschema.lock.json`, use `install --frozen` in
-CI, and refresh only that lock with `pgschema update --patch` when a new patch
-is available. Schema execution never updates the tool implicitly.
+`>=1.13 <1.16` release. Commit `pgschema.lock.json`, use `install --frozen` in
+CI, and use `pgschema update --patch` to update within the locked minor line.
+Schema execution never updates the tool implicitly.
 
 `doctor` is a full-project diagnostic rather than an install-only probe. It
 checks generated artifacts and the target database as well as the configured

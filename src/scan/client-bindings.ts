@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
-import ts from "typescript";
+import ts, { type Ts } from "../typescript-api";
 
 export type ClientExecution = "descriptor" | "adaptive" | "unknown";
 
@@ -12,7 +12,7 @@ export type ClientBinding = {
 export type ClientInitializer = {
   client: boolean;
   binding?: ClientBinding;
-  invalidProfile?: ts.Expression;
+  invalidProfile?: Ts.Expression;
 };
 
 export type LocalClientExport = {
@@ -25,7 +25,7 @@ export type LocalClientExport = {
   };
 };
 
-export function unwrapExpression(value: ts.Expression): ts.Expression {
+export function unwrapExpression(value: Ts.Expression): Ts.Expression {
   let current = value;
   while (
     ts.isParenthesizedExpression(current)
@@ -39,7 +39,7 @@ export function unwrapExpression(value: ts.Expression): ts.Expression {
   return current;
 }
 
-function propertyName(item: ts.ObjectLiteralElementLike): string | undefined {
+function propertyName(item: Ts.ObjectLiteralElementLike): string | undefined {
   if (!("name" in item) || !item.name) return undefined;
   return ts.isIdentifier(item.name) || ts.isStringLiteralLike(item.name)
     ? item.name.text
@@ -47,7 +47,7 @@ function propertyName(item: ts.ObjectLiteralElementLike): string | undefined {
 }
 
 export function resolveClientInitializer(
-  initializer: ts.Expression | undefined,
+  initializer: Ts.Expression | undefined,
   clientFactories: Pick<ReadonlySet<string>, "has">,
   namespaces: Pick<ReadonlySet<string>, "has">,
 ): ClientInitializer {
@@ -70,7 +70,7 @@ export function resolveClientInitializer(
   if (!ts.isObjectLiteralExpression(options)) {
     return { client: true, binding: { execution: "unknown" } };
   }
-  const namedProperty = (name: string) => options.properties.find((item): item is ts.PropertyAssignment =>
+  const namedProperty = (name: string) => options.properties.find((item): item is Ts.PropertyAssignment =>
     ts.isPropertyAssignment(item) && propertyName(item) === name
   );
   const executionProperty = namedProperty("execution");
@@ -97,7 +97,7 @@ export function resolveClientInitializer(
   ) {
     profile = profileValue.argumentExpression.text;
   } else if (ts.isObjectLiteralExpression(profileValue)) {
-    const name = profileValue.properties.find((item): item is ts.PropertyAssignment =>
+    const name = profileValue.properties.find((item): item is Ts.PropertyAssignment =>
       ts.isPropertyAssignment(item) && propertyName(item) === "name"
     );
     if (name && ts.isStringLiteralLike(name.initializer)) profile = name.initializer.text;
@@ -107,7 +107,7 @@ export function resolveClientInitializer(
     : { client: true, binding: { execution }, invalidProfile: profileValue };
 }
 
-function scriptKind(path: string): ts.ScriptKind {
+function scriptKind(path: string): Ts.ScriptKind {
   switch (extname(path).toLowerCase()) {
     case ".tsx": return ts.ScriptKind.TSX;
     case ".mts":

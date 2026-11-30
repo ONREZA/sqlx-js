@@ -1,7 +1,7 @@
 # Postgres.js compatibility matrix
 
-This document compares Postgres.js 3.4.9 at upstream commit
-`e7dfa14519f363229ccc3ead7b1b2f2051937efb` with the integrated sqlx-js
+This document compares Postgres.js 4.2.0 at upstream commit
+`757b6c2be80c32674ed649225e282d86d4fca076` with the integrated sqlx-js
 PostgreSQL runtime. It is a product boundary, not a promise to reproduce the
 Postgres.js API.
 
@@ -19,7 +19,7 @@ Status values are intentionally explicit:
 | Capability | Postgres.js | sqlx-js | sqlx-js decision |
 | --- | --- | --- | --- |
 | ESM package | Yes | Yes | The only module format. |
-| CommonJS package | Yes | No, permanent non-goal | Consumers must support ESM. |
+| CommonJS package | No | No, permanent non-goal | Consumers must support ESM. |
 | Node.js runtime | Yes | Yes | Node.js 24 or newer. |
 | Bun runtime | Yes | Yes | Bun 1.4 or newer. |
 | Deno runtime | Yes | Yes | Deno 2.9 or newer; covered by a built-package database smoke test. |
@@ -30,6 +30,7 @@ Status values are intentionally explicit:
 | Unix-domain sockets | Yes | No | Add only with a concrete deployment need. |
 | TLS modes and client certificates | Yes | Yes | `disable`, `prefer`, `require`, `verify-ca`, and `verify-full`; required modes fail closed before PostgreSQL startup on negotiation or certificate failure. |
 | Cleartext, MD5, and SCRAM-SHA-256 authentication | Yes | Yes | Covered by the shared wire client. |
+| SCRAM channel binding and authentication method allowlist | Yes | No | The integrated client supports classic SCRAM-SHA-256. It rejects the `channel_binding` and `require_auth` connection options. |
 | Dynamic password providers | Yes | Yes | A string or async `password` provider is resolved for every new connection. |
 | Password files | Yes | Yes | `passfile`, `PGPASSFILE`, and platform defaults use first-match PostgreSQL semantics and reject unsafe Unix permissions. |
 | Multiple hosts and `target_session_attrs` | Yes | No | Candidate only for deployments that cannot delegate failover to their endpoint or proxy. |
@@ -51,7 +52,8 @@ Status values are intentionally explicit:
 | Named `$name` parameters | No | Yes | Rewritten safely in first-use order before dispatch. |
 | Tagged-template query API | Yes | No, permanent non-goal | It cannot select the exact generated query contract without owning the consumer compiler pipeline. |
 | Dynamic insert/update/filter query builders | Yes | No, permanent non-goal | Dynamic SQL construction conflicts with the literal compile-time contract; use explicit SQL or application helpers above sqlx-js. |
-| Automatic query batching or pipelining | Yes | No, permanent non-goal | Every connection is strictly serial so cancellation, transaction state, and failure ownership remain deterministic. |
+| Automatic query pipelining | Yes | No, permanent non-goal | Every connection is strictly serial so cancellation, transaction state, and failure ownership remain deterministic. |
+| Explicit query batching | Yes | No | Postgres.js `sql.batch()` sends several statements in one protocol cycle. sqlx-js provides an explicit transaction callback for atomic groups. |
 | Unnamed extended-protocol execution | Yes | Yes | Uses `Parse`, `Describe`, `Bind`, `Execute`, and `Sync`. |
 | Automatic named prepared-statement cache | Yes | No, permanent non-goal | Avoids backend-lifetime state and remains safe for session poolers without cache invalidation machinery. |
 | Public query description | Yes | Partial | `prepare` and the internal runtime use `Describe`; no raw public `.describe()` API exists. |
@@ -80,7 +82,7 @@ Status values are intentionally explicit:
 | Maximum connection lifetime | Yes | Yes | Configured in milliseconds through `maxLifetimeMs`; active work finishes before retirement. |
 | Public connection reservation | Yes | No, permanent non-goal | Transactions and the advisory-lock capability reserve internally; the latter exposes only health and release because a retained raw lease would bypass managed generation ownership. |
 | Pool shutdown | Yes | Yes | Rejects admission and interrupts connections, including an in-progress startup. |
-| Idle connections allow natural process exit | No | Yes | Idle sockets and retirement timers are unreferenced; active work remains referenced. |
+| Idle connections allow natural process exit | Yes | Yes | Postgres.js requires `unref_sockets: true`. sqlx-js unrefs idle sockets and retirement timers, while active work stays referenced. |
 | Managed bounded shutdown | No | Yes | `createSqlClient().close()` applies grace and force deadlines. |
 | `BEGIN` / `COMMIT` / `ROLLBACK` callback | Yes | Yes | A transaction owns one connection until completion. |
 | Concurrent calls inside one transaction | Partial | Yes | sqlx-js serializes them on the reserved connection in call order. |
@@ -89,7 +91,7 @@ Status values are intentionally explicit:
 | Caller-defined savepoint names | Yes | No | sqlx-js generates collision-free transaction-local names; exposing names adds diagnostic convenience but no stronger transaction contract. |
 | Two-phase `PREPARE TRANSACTION` helper | Yes | No | Raw SQL remains possible; no dedicated high-level API is planned today. |
 | Transaction-local RLS settings contract | No | Yes | Generated profiles require and apply the exact setting allowlist. |
-| End-to-end operation and transaction deadlines | No | Yes | Includes pool wait, codec bootstrap, execution, and transaction cleanup. |
+| End-to-end operation and transaction deadlines | Partial | Yes | Postgres.js supports query and queue timeouts. sqlx-js deadlines include pool wait, codec bootstrap, execution, and transaction cleanup. |
 | Poisoned-generation single-flight replacement | No | Yes | All collateral operations are rejected; no SQL is replayed. |
 | Runtime lifecycle and query observers | Partial | Yes | Dedicated lifecycle events expose stable IDs, profile/role, generation transitions, timeout/failure phase, and outcome without SQL, parameters, URLs, credentials, or certificate objects; the separate source-level `onQuery` hook remains caller-redacted. |
 | Structured PostgreSQL notice callback | Yes | Yes | `onNotice` receives message, severity, SQLSTATE, detail, and hint without owning protocol flow. |
@@ -98,10 +100,10 @@ Status values are intentionally explicit:
 
 | Capability | Postgres.js | sqlx-js | sqlx-js decision |
 | --- | --- | --- | --- |
-| Explicit JSON and PostgreSQL array parameters | Yes | Yes | `sql.json(...)` and `sql.array(...)` keep representations unambiguous. |
+| JSON and PostgreSQL array parameters | Yes | Yes | Postgres.js accepts arrays directly and provides `sql.json(...)`. sqlx-js requires `sql.json(...)` and `sql.array(...)` wrappers. |
 | Built-in scalar and array codecs | Yes | Yes | Includes `int8` as `bigint` and the sqlx-js PostgreSQL type table. |
 | Native `bigint` for PostgreSQL `int8` | Partial | Yes | sqlx-js never silently narrows `int8` to `number` or exposes it as a decimal string. |
-| Temporal SQL boundary | Partial | Yes | Exact Temporal types replace `Date`; infinity and unpreservable precision fail, sessions use UTC, and `timestamp without time zone` is prepare-policy gated. |
+| Temporal SQL boundary | Partial | Yes | Postgres.js accepts Temporal parameters and returns `Date` by default for timestamp results. sqlx-js uses exact Temporal types, rejects infinity and unpreservable precision under its default policy, uses UTC sessions, and gates `timestamp without time zone` in prepare. |
 | Automatic database array-OID discovery | Yes | Yes | Managed generations discover database-local scalar and array OIDs once. |
 | Numeric-OID custom codecs | Yes | Yes | Available on raw and managed clients. |
 | Name-based custom codec discovery | No | Yes | Managed clients bind generated custom type names to database-local OIDs. |
@@ -112,7 +114,6 @@ Status values are intentionally explicit:
 | `LISTEN` notification lifecycle | Yes | No | Receiving notifications requires a dedicated long-lived connection and reconnect contract; tracked on the roadmap. |
 | Logical replication subscribe API | Yes | No | Outside the compile-time query contract unless a concrete consumer establishes ownership requirements. |
 | PostgreSQL large objects | Yes | No | Large-object descriptors and streams are outside the typed query contract; object storage or ordinary `bytea` values are preferable without a concrete consumer. |
-| CJS/Deno source duplication | Partial | No, permanent non-goal | sqlx-js ships one ESM source and relies on supported runtime compatibility. |
 
 ## Maintained replacement gate
 
@@ -131,10 +132,10 @@ driver remains the supported runtime only while:
    either `No` or `No, permanent non-goal`.
 
 `bun run benchmark:postgres` compares both the managed and raw integrated
-clients with the pinned Postgres.js 3.4.9 development reference. The default
-comparison does not configure an operation deadline because the reference
-client has no equivalent end-to-end deadline. It disables named prepared
-statements for both clients, uses `max_pipeline: 1` as the strict serial
+clients with the pinned Postgres.js 4.2.0 development reference. The comparison
+runs with query deadlines disabled and uses the Postgres.js `BigInt` codec for
+`int8` results. It disables named prepared statements for both clients,
+uses `max_pipeline: 1` as the strict serial
 control, and keeps the Postgres.js default for the separate pipelined scenario.
 It alternates execution order and reports multi-round throughput plus
 p50/p95/p99 latency. `SQLX_JS_BENCHMARK_SCENARIO` and

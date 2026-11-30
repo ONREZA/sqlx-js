@@ -20,8 +20,8 @@ Review the complete diff rather than accepting generated churn blindly.
 ```bash
 sqlx-js prepare --check --strict-inference
 sqlx-js prepare --verify --strict-inference
-bunx tsc --noEmit
-bunx tsc -p example
+bun run test:typecheck
+bun run test:example
 bun test tests --timeout 120000
 bun run test:runtime-boundary
 ```

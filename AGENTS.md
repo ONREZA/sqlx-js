@@ -111,7 +111,7 @@ RLS policy DDL remains owned by migrations, `schema.sql`, or pgschema. `doctor` 
 
 ```bash
 bun test --timeout 120000 # unit + integration tests
-bunx tsc -p example     # type-check the example fixture
+bun run test:example   # type-check the example fixture
 bun run test:corpus     # production-query inference gate
 bun run test:runtime-boundary # build + production import allowlist
 bun run test:skills     # Agent Skills structure and metadata
@@ -130,7 +130,7 @@ The example fixture in `example/` is a separate end-to-end harness:
 ```bash
 bun bin/sqlx-js.ts migrate run --root example
 bun bin/sqlx-js.ts prepare    --root example
-bunx tsc -p example
+bun run test:example
 bun run build
 ```
 
@@ -193,7 +193,7 @@ The same trailer works at any version to pin a release manually. `release-please
 
 `lefthook` is installed as a dev-dependency and wires hooks via the `prepare` lifecycle script on `bun install`. The configuration lives in `lefthook.yml`:
 
-- `pre-commit` → `tsc --noEmit` (parallel, glob-filtered to `*.ts`/`*.tsx`).
+- `pre-commit` → `bun run test:typecheck` (parallel, glob-filtered to `*.ts`/`*.tsx`).
 - `pre-push` → `bun test tests --timeout 120000`.
 - `commit-msg` → `cog verify` for conventional-commit compliance.
 

@@ -10,6 +10,7 @@ import type { TemporalPolicy } from "../src/temporal";
 import { TEMPORAL_PROVIDER_TYPE_MARKER } from "../src/pg/oids";
 
 const tmp = join(import.meta.dir, ".tmp-codegen");
+const tsc = resolve(import.meta.dir, "../node_modules/typescript/bin/tsc");
 const GENERATED_PG_TIMESTAMPTZ =
   `import("@onreza/sqlx-js").PgTimestamptz<${TEMPORAL_PROVIDER_TYPE_MARKER}>`;
 
@@ -211,7 +212,7 @@ void managedOptionsAreRequired;
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -263,7 +264,7 @@ void result;
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -397,7 +398,7 @@ void extraPosition.run(api.sql, { id: "user-1" });
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -723,7 +724,7 @@ void replicaOnly;
     files: ["consumer.ts", "primary.d.ts", "replica.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -796,7 +797,7 @@ createSqlClient<SqlxJsGeneratedProfileRegistry<"api">>(undefined, { execution: "
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -923,7 +924,7 @@ void maybeContextual.sql("SELECT api");
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -1041,7 +1042,7 @@ createClient<SqlxJsGeneratedRegistry>();
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -1568,7 +1569,7 @@ void invalidNestedNonNullArray;
     files: ["consumer.ts", "generated.d.ts"],
   }));
 
-  const checked = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.json")], {
+  const checked = spawnSync("node", [tsc, "-p", join(root, "tsconfig.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });
@@ -1658,7 +1659,7 @@ void deps.databaseQueries.find(widerParams);
     },
     files: ["downstream.ts"],
   }));
-  const downstream = spawnSync("bunx", ["tsc", "-p", join(root, "tsconfig.downstream.json")], {
+  const downstream = spawnSync("node", [tsc, "-p", join(root, "tsconfig.downstream.json")], {
     cwd: resolve(import.meta.dir, ".."),
     encoding: "utf8",
   });

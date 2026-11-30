@@ -67,27 +67,33 @@ See the [documentation index](./docs/README.md) for the complete guide set.
 
 - PostgreSQL 16 or newer
 - Node.js 24 or newer, Bun 1.4 or newer, or Deno 2.9 or newer
-- TypeScript 6.x for source-scanning commands
+- TypeScript 6.x or TypeScript 7.x with `@typescript/typescript6` for source-scanning commands
 - ES2025 or newer runtime semantics
 - Optional `temporal-polyfill` 1.x adaptive fallback when native Temporal is unavailable
 
-The package is ESM-only. TypeScript and the Temporal polyfill are optional peer
-dependencies, so native production runtimes do not install either one merely
-for sqlx-js. The application owns the provider and sqlx-js never mutates
+The package is ESM-only. The TypeScript tooling and the Temporal polyfill are
+optional peer dependencies. The runtime can load without either. The
+application owns the Temporal provider and sqlx-js never mutates
 `globalThis`.
 
 ## Quick start
 
-Install the package and TypeScript:
+Install the package and compiler tooling:
 
 ```bash
 npm install @onreza/sqlx-js temporal-polyfill
-npm install --save-dev "typescript@>=6 <7"
+npm install --save-dev "typescript@>=6 <8" "@typescript/typescript6@^6.0.2"
 
 # or
 bun add @onreza/sqlx-js temporal-polyfill
-bun add --dev "typescript@>=6 <7"
+bun add --dev "typescript@>=6 <8" "@typescript/typescript6@^6.0.2"
 ```
+
+Existing TypeScript 6 projects can keep their installed compiler. TypeScript 7
+projects use `@typescript/typescript6` for the source-scanning API. Run
+`node node_modules/typescript/bin/tsc` to invoke TypeScript 7 explicitly when
+your package manager links the `tsc` command to the adapter's TypeScript 6
+dependency.
 
 Omit `temporal-polyfill` when every target runtime exposes native Temporal. Bun
 1.4+, official Deno 2.9 builds, and Node.js 26+ provide it by default; Node.js

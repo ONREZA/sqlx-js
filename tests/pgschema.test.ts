@@ -67,18 +67,20 @@ test("resolvePgschemaAsset rejects Windows", () => {
   expect(() => resolvePgschemaAsset(pgschemaLock("1.13.3", "0".repeat(64)), "win32", "x64")).toThrow("WSL");
 });
 
-test("resolveLatestPgschemaLock selects the newest stable compatible patch", async () => {
+test("resolveLatestPgschemaLock selects the newest stable compatible minor and patch", async () => {
   const digest = "a".repeat(64);
   const lock = await resolveLatestPgschemaLock({
     fetchImpl: async () => new Response(JSON.stringify([
-      githubRelease("1.14.0", digest),
-      githubRelease("1.13.5", digest, { prerelease: true }),
+      githubRelease("1.16.0", digest),
+      githubRelease("1.15.12", digest, { prerelease: true }),
+      githubRelease("1.15.2", digest),
       githubRelease("1.13.2", digest),
-      githubRelease("1.13.3", digest),
+      githubRelease("1.14.99", digest),
+      githubRelease("1.15.10", digest),
     ])),
   });
 
-  expect(lock.version).toBe("1.13.3");
+  expect(lock.version).toBe("1.15.10");
   expect(Object.keys(lock.assets)).toEqual([
     "darwin-amd64",
     "darwin-arm64",
@@ -297,7 +299,7 @@ test("pgschema install and update reject a missing project root before network a
   }
 });
 
-test("runPgschemaUpdate installs before atomically replacing the project lock", async () => {
+test("runPgschemaUpdate installs the latest patch of the locked minor before replacing the lock", async () => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-pgschema-update-"));
   const oldLock = pgschemaLock("1.13.2", "b".repeat(64));
   const body = Buffer.from("#!/bin/sh\nprintf 'pgschema updated\\n'\n");
@@ -307,7 +309,10 @@ test("runPgschemaUpdate installs before atomically replacing the project lock", 
   const logs: string[] = [];
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     const url = String(input);
-    if (url === releaseUrl) return new Response(JSON.stringify([githubRelease("1.13.3", nextDigest)]));
+    if (url === releaseUrl) return new Response(JSON.stringify([
+      githubRelease("1.15.0", nextDigest),
+      githubRelease("1.13.3", nextDigest),
+    ]));
     if (url.startsWith(`${downloadBaseUrl}/v1.13.3/`)) return new Response(body);
     return new Response(null, { status: 404 });
   };
@@ -372,12 +377,12 @@ test("runPgschemaUpdate leaves an already-current lock byte-for-byte unchanged",
   }
 });
 
-test("readPgschemaLock rejects versions outside the supported minor line", () => {
+test("readPgschemaLock rejects versions outside the supported range", () => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-pgschema-range-"));
   try {
-    for (const version of ["1.12.5", "1.14.0", "2.0.0"]) {
+    for (const version of ["1.12.5", "1.16.0", "2.0.0"]) {
       writeFileSync(pgschemaLockPath(root), JSON.stringify(pgschemaLock(version, "d".repeat(64))));
-      expect(() => readPgschemaLock(root)).toThrow("outside the supported range >=1.13 <1.14");
+      expect(() => readPgschemaLock(root)).toThrow("outside the supported range >=1.13 <1.16");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

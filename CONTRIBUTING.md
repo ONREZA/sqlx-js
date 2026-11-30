@@ -67,9 +67,9 @@ Run the narrowest relevant test while iterating, then the repository gates
 appropriate to the change:
 
 ```bash
-bunx tsc --noEmit
+bun run test:typecheck
 bun test tests --timeout 120000
-bunx tsc -p example
+bun run test:example
 bun run test:runtime-boundary
 ```
 

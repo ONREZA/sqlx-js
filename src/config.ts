@@ -622,8 +622,8 @@ export async function loadConfigInfo(root: string): Promise<{ config: SqlxJsConf
 export function assertSupportedRuntime(): void {
   const bun = process.versions.bun;
   if (bun) {
-    if (majorMinorLessThan(bun, 1, 3)) {
-      throw new Error(`sqlx-js requires Bun >=1.3, current ${bun}`);
+    if (majorMinorLessThan(bun, 1, 4)) {
+      throw new Error(`sqlx-js requires Bun >=1.4, current ${bun}`);
     }
     return;
   }

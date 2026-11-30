@@ -14,10 +14,11 @@ import {
 import { dirname, join } from "node:path";
 
 const PGSCHEMA_COMPATIBLE_MAJOR = 1;
-const PGSCHEMA_COMPATIBLE_MINOR = 13;
+const PGSCHEMA_MINIMUM_MINOR = 13;
+const PGSCHEMA_MAXIMUM_MINOR = 15;
 
 export const PGSCHEMA_VERSION_RANGE =
-  `>=${PGSCHEMA_COMPATIBLE_MAJOR}.${PGSCHEMA_COMPATIBLE_MINOR} <${PGSCHEMA_COMPATIBLE_MAJOR}.${PGSCHEMA_COMPATIBLE_MINOR + 1}`;
+  `>=${PGSCHEMA_COMPATIBLE_MAJOR}.${PGSCHEMA_MINIMUM_MINOR} <${PGSCHEMA_COMPATIBLE_MAJOR}.${PGSCHEMA_MAXIMUM_MINOR + 1}`;
 export const PGSCHEMA_LOCK_FILENAME = "pgschema.lock.json";
 export const PGSCHEMA_WINDOWS_UNSUPPORTED =
   "sqlx-js pgschema: pgschema is not supported on Windows. Run sqlx-js under WSL/Linux/macOS or use the built-in migration workflow.";
@@ -83,7 +84,8 @@ function parseCompatiblePgschemaVersion(version: string): [major: number, minor:
   if (parsed.some((part) => !Number.isSafeInteger(part))) {
     throw new Error(`sqlx-js pgschema: version ${version} exceeds the supported integer range`);
   }
-  if (parsed[0] !== PGSCHEMA_COMPATIBLE_MAJOR || parsed[1] !== PGSCHEMA_COMPATIBLE_MINOR) {
+  const [major, minor] = parsed;
+  if (major !== PGSCHEMA_COMPATIBLE_MAJOR || minor < PGSCHEMA_MINIMUM_MINOR || minor > PGSCHEMA_MAXIMUM_MINOR) {
     throw new Error(
       `sqlx-js pgschema: version ${version} is outside the supported range ${PGSCHEMA_VERSION_RANGE}`,
     );
@@ -223,12 +225,12 @@ function samePgschemaAssets(left: PgschemaLock["assets"], right: PgschemaLock["a
   );
 }
 
-function releaseVersion(release: GitHubRelease): string | undefined {
+function releaseVersion(release: GitHubRelease): { version: string; minor: number; patch: number } | undefined {
   if (release.draft !== false || release.prerelease !== false || typeof release.tag_name !== "string") return undefined;
   const version = release.tag_name.startsWith("v") ? release.tag_name.slice(1) : release.tag_name;
   try {
-    parseCompatiblePgschemaVersion(version);
-    return version;
+    const [, minor, patch] = parseCompatiblePgschemaVersion(version);
+    return { version, minor, patch };
   } catch {
     return undefined;
   }
@@ -262,6 +264,7 @@ function lockFromRelease(release: GitHubRelease, version: string): PgschemaLock 
 
 export async function resolveLatestPgschemaLock(
   opts: Pick<PgschemaInstallOptions, "releasesUrl" | "fetchImpl"> = {},
+  minor?: number,
 ): Promise<PgschemaLock> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const response = await fetchImpl(opts.releasesUrl ?? PGSCHEMA_RELEASES_URL, {
@@ -281,12 +284,16 @@ export async function resolveLatestPgschemaLock(
   }
   if (!Array.isArray(value)) throw new Error("sqlx-js pgschema: GitHub releases response must be an array");
   const compatible = (value as GitHubRelease[])
-    .map((release) => ({ release, version: releaseVersion(release) }))
-    .filter((entry): entry is { release: GitHubRelease; version: string } => entry.version !== undefined)
-    .sort((a, b) => parseCompatiblePgschemaVersion(b.version)[2] - parseCompatiblePgschemaVersion(a.version)[2]);
+    .flatMap((release) => {
+      const version = releaseVersion(release);
+      if (!version || (minor !== undefined && version.minor !== minor)) return [];
+      return [{ release, ...version }];
+    })
+    .sort((a, b) => b.minor - a.minor || b.patch - a.patch);
   const latest = compatible[0];
   if (!latest) {
-    throw new Error(`sqlx-js pgschema: no stable release in supported range ${PGSCHEMA_VERSION_RANGE}`);
+    const range = minor === undefined ? `supported range ${PGSCHEMA_VERSION_RANGE}` : `locked minor line ${PGSCHEMA_COMPATIBLE_MAJOR}.${minor}`;
+    throw new Error(`sqlx-js pgschema: no stable release in ${range}`);
   }
   return lockFromRelease(latest.release, latest.version);
 }
@@ -349,7 +356,8 @@ export async function runPgschemaUpdate(opts: PgschemaInstallOptions): Promise<v
   assertProjectRoot(opts.root);
   const path = pgschemaLockPath(opts.root);
   const previous = existsSync(path) ? readPgschemaLock(opts.root) : undefined;
-  const lock = await resolveLatestPgschemaLock(opts);
+  const minor = previous ? parseCompatiblePgschemaVersion(previous.version)[1] : undefined;
+  const lock = await resolveLatestPgschemaLock(opts, minor);
   if (previous) {
     const previousPatch = parseCompatiblePgschemaVersion(previous.version)[2];
     const nextPatch = parseCompatiblePgschemaVersion(lock.version)[2];

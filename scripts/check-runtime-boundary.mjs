@@ -49,7 +49,7 @@ const forbidden = [
   "/node_modules/typescript/",
   "/node_modules/libpg-query/",
 ];
-const forbiddenPackages = ["typescript", "libpg-query", "postgres"];
+const forbiddenPackages = ["typescript", "@typescript/typescript6", "libpg-query", "postgres"];
 const visited = new Set();
 
 function resolveImport(from, specifier) {

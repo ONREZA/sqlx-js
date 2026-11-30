@@ -1,4 +1,4 @@
-import ts from "typescript";
+import ts, { type Ts } from "../typescript-api";
 
 type Binding<Value> = {
   value?: Value;
@@ -32,12 +32,12 @@ export class LexicalScope<Value> {
   }
 }
 
-function bindingNames(name: ts.BindingName): string[] {
+function bindingNames(name: Ts.BindingName): string[] {
   if (ts.isIdentifier(name)) return [name.text];
   return name.elements.flatMap((element) => ts.isOmittedExpression(element) ? [] : bindingNames(element.name));
 }
 
-function functionWithBody(node: ts.Node): node is ts.FunctionLikeDeclaration & { body: ts.ConciseBody } {
+function functionWithBody(node: Ts.Node): node is Ts.FunctionLikeDeclaration & { body: Ts.ConciseBody } {
   return (ts.isFunctionDeclaration(node)
     || ts.isFunctionExpression(node)
     || ts.isArrowFunction(node)
@@ -48,19 +48,19 @@ function functionWithBody(node: ts.Node): node is ts.FunctionLikeDeclaration & {
 }
 
 export function createLexicalScopes<Value>(
-  source: ts.SourceFile,
+  source: Ts.SourceFile,
   imports: ReadonlyMap<string, Value>,
-  resolveVariable: (declaration: ts.VariableDeclaration, constant: boolean, scope: LexicalScope<Value>) => Value | undefined,
+  resolveVariable: (declaration: Ts.VariableDeclaration, constant: boolean, scope: LexicalScope<Value>) => Value | undefined,
 ) {
   const root = new LexicalScope<Value>();
-  const scopes = new WeakMap<ts.Node, LexicalScope<Value>>();
-  const variables = new WeakMap<ts.VariableDeclaration, Binding<Value>>();
-  const parameters = new WeakMap<ts.ParameterDeclaration, Binding<Value>>();
+  const scopes = new WeakMap<Ts.Node, LexicalScope<Value>>();
+  const variables = new WeakMap<Ts.VariableDeclaration, Binding<Value>>();
+  const parameters = new WeakMap<Ts.ParameterDeclaration, Binding<Value>>();
 
-  const declare = (scope: LexicalScope<Value>, name: ts.BindingName, binding: Binding<Value> = {}) => {
+  const declare = (scope: LexicalScope<Value>, name: Ts.BindingName, binding: Binding<Value> = {}) => {
     for (const identifier of bindingNames(name)) scope.bindings.set(identifier, binding);
   };
-  const visit = (node: ts.Node, outer: LexicalScope<Value>, variableOwner: LexicalScope<Value>) => {
+  const visit = (node: Ts.Node, outer: LexicalScope<Value>, variableOwner: LexicalScope<Value>) => {
     let scope = outer;
     if (functionWithBody(node)) {
       if (ts.isFunctionDeclaration(node) && node.name) declare(outer, node.name);
@@ -140,14 +140,14 @@ export function createLexicalScopes<Value>(
   visit(source, root, root);
 
   return {
-    at(node: ts.Node): LexicalScope<Value> {
+    at(node: Ts.Node): LexicalScope<Value> {
       return scopes.get(node)!;
     },
-    resolveDeclaration(node: ts.VariableDeclaration): Value | undefined {
+    resolveDeclaration(node: Ts.VariableDeclaration): Value | undefined {
       const binding = variables.get(node);
       return binding ? readBinding(binding) : undefined;
     },
-    setParameter(node: ts.ParameterDeclaration, value: Value) {
+    setParameter(node: Ts.ParameterDeclaration, value: Value) {
       const binding = parameters.get(node);
       if (binding && ts.isIdentifier(node.name)) binding.value = value;
     },

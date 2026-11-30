@@ -60,8 +60,8 @@
     "test": "bun test tests --timeout 120000",
     "test:docs": "node scripts/check-doc-links.mjs",
     "test:skills": "node scripts/validate-skills.mjs",
-    "test:typecheck": "tsc --noEmit",
-    "test:example": "bunx tsc -p example --noEmit",
+    "test:typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "test:example": "node node_modules/typescript/bin/tsc -p example --noEmit",
     "test:runtime-boundary": "bun run build && node scripts/check-runtime-boundary.mjs",
     "test:node-package": "node scripts/node-package-smoke.mjs",
     "test:deno-package": "bun run build && deno run --allow-env=DATABASE_URL,SQLX_JS_FILE_ROOT --allow-net scripts/deno-package-smoke.mjs",
@@ -73,14 +73,18 @@
     "test:corpus": "bun scripts/check-production-corpus.ts",
     "sqlx:prepare": "bun bin/sqlx-js.ts prepare",
     "sqlx:migrate": "bun bin/sqlx-js.ts migrate",
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && bun scripts/fix-dist-imports.ts",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json && bun scripts/fix-dist-imports.ts",
     "prepack": "bun run build"
   },
   "peerDependencies": {
+    "@typescript/typescript6": "^6.0.2",
     "temporal-polyfill": "^1.0.4",
-    "typescript": ">=6 <7"
+    "typescript": ">=6 <8"
   },
   "peerDependenciesMeta": {
+    "@typescript/typescript6": {
+      "optional": true
+    },
     "temporal-polyfill": {
       "optional": true
     },
@@ -89,15 +93,17 @@
     }
   },
   "dependencies": {
-    "libpg-query": "^18.1.5"
+    "libpg-query": "^18.3.0"
   },
   "devDependencies": {
-    "@testcontainers/postgresql": "^12.2.0",
-    "@types/bun": "^1.4.2",
-    "lefthook": "^2.1.17",
-    "postgres": "3.4.9",
-    "testcontainers": "^12.2.0",
-    "temporal-polyfill": "^1.0.5",
-    "typescript": "^6.0.3"
+    "@testcontainers/postgresql": "^12.2.2",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.11",
+    "@typescript/typescript6": "^6.0.2",
+    "lefthook": "^2.2.4",
+    "postgres": "4.2.0",
+    "testcontainers": "^12.2.2",
+    "temporal-polyfill": "^1.0.9",
+    "typescript": "^7.0.2"
   }
 }

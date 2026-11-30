@@ -1,4 +1,4 @@
-import ts from "typescript";
+import ts from "../typescript-api";
 import { resolve } from "node:path";
 import { Cache, profileFingerprint } from "../cache";
 import type { SqlxJsConfig } from "../config";

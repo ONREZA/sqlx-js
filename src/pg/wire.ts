@@ -5,6 +5,7 @@ import {
   TLSSocket,
   checkServerIdentity,
   connect as tlsConnect,
+  type PeerCertificate,
 } from "node:tls";
 import {
   MessageReader,
@@ -384,7 +385,7 @@ async function performSslHandshake(
           ...(isIP(tlsServerName) === 0 ? { servername: tlsServerName } : {}),
           rejectUnauthorized: verifyCertificate,
           ...(mode === "verify-full"
-            ? { checkServerIdentity: (_hostname, cert) => checkServerIdentity(tlsServerName, cert) }
+            ? { checkServerIdentity: (_hostname: string, cert: PeerCertificate) => checkServerIdentity(tlsServerName, cert) }
             : verifyCertificate
               ? { checkServerIdentity: () => undefined }
               : {}),
