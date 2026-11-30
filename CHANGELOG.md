@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.0](https://github.com/ONREZA/sqlx-js/compare/v0.38.2...v0.39.0) (2026-11-30)
+
+
+### Features
+
+* **toolchain:** support TypeScript 7 ([23af81d](https://github.com/ONREZA/sqlx-js/commit/23af81da071b6b957142cb4f10d44692e8bc1292))
+
 ## [0.38.2](https://github.com/ONREZA/sqlx-js/compare/v0.38.1...v0.38.2) (2026-10-07)
 
 
