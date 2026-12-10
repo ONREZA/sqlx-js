@@ -620,22 +620,11 @@ export async function loadConfigInfo(root: string): Promise<{ config: SqlxJsConf
 }
 
 export function assertSupportedRuntime(): void {
-  const bun = process.versions.bun;
-  if (bun) {
-    if (majorMinorLessThan(bun, 1, 4)) {
-      throw new Error(`sqlx-js requires Bun >=1.4, current ${bun}`);
-    }
-    return;
-  }
+  if (process.versions.bun) return;
   const node = process.versions.node;
-  if (majorMinorLessThan(node, 24, 0)) {
+  if (Number.parseInt(node, 10) < 24) {
     throw new Error(`sqlx-js requires Node.js >=24, current ${node}`);
   }
-}
-
-function majorMinorLessThan(version: string, minMajor: number, minMinor: number): boolean {
-  const [major = 0, minor = 0] = version.split(".").map(Number);
-  return major < minMajor || (major === minMajor && minor < minMinor);
 }
 
 export function runtimeVersion(): { runtime: "node" | "bun"; version: string } {

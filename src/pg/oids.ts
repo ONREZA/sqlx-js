@@ -97,6 +97,8 @@ const SCALAR: Record<number, TsTypeInfo> = {
   4536: { ts: "string" },
   5038: { ts: "string" },
   5069: { ts: "bigint", bigint: true },
+  6437: { ts: "bigint", bigint: true },
+  6490: { ts: "string" },
 };
 
 const ARRAY: Record<number, number> = {
@@ -176,6 +178,8 @@ const ARRAY: Record<number, number> = {
   6153: 4534,
   6155: 4535,
   6157: 4536,
+  6442: 6437,
+  6491: 6490,
 };
 
 export function oidToTs(oid: number): TsTypeInfo {

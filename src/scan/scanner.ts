@@ -1,4 +1,5 @@
 import ts, { type Ts } from "../typescript-api";
+import { normalizeNativeSource } from "../typescript-native";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseProfiles, ScanConfig } from "../config";
@@ -10,9 +11,11 @@ import {
   unwrapExpression,
   type ClientBinding,
   type ClientExecution,
+  type LocalClientScan,
 } from "./client-bindings";
 import { parseQueryDefinitionOptions } from "./query-options";
 import { createLexicalScopes, type LexicalScope } from "./scopes";
+import { visitTypeScriptConfigs } from "./tsconfig";
 
 export type QueryCallSite = {
   file: string;
@@ -58,46 +61,38 @@ const DEFAULT_SQLX_MODULES = ["@onreza/sqlx-js"];
 const EXT = /\.(ts|tsx|mts|cts)$/;
 const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"];
 
-function formatConfigError(error: Ts.Diagnostic): string {
-  return ts.flattenDiagnosticMessageText(error.messageText, "\n");
-}
+export type ScanSourceFile = {
+  path: string;
+  configPaths?: readonly string[];
+};
 
-function collectTsconfigFiles(configPath: string, out: Set<string>, visited: Set<string>): void {
-  const resolved = resolve(configPath);
-  if (visited.has(resolved)) return;
-  visited.add(resolved);
-  const read = ts.readConfigFile(resolved, ts.sys.readFile);
-  if (read.error) throw new Error(`sqlx-js scan: ${resolved}: ${formatConfigError(read.error)}`);
-  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, resolve(resolved, ".."), undefined, resolved);
-  if (parsed.errors.length > 0) {
-    throw new Error(`sqlx-js scan: ${resolved}: ${parsed.errors.map(formatConfigError).join("; ")}`);
-  }
-  for (const file of parsed.fileNames) {
-    if (EXT.test(file)) out.add(resolve(file));
-  }
-  for (const reference of parsed.projectReferences ?? []) {
-    collectTsconfigFiles(ts.resolveProjectReferencePath(reference), out, visited);
-  }
-}
-
-export function findSourceFiles(root: string, scan: ScanConfig = {}): string[] {
+export async function findSourceFiles(root: string, scan: ScanConfig = {}): Promise<ScanSourceFile[]> {
+  if (scan.include?.length === 0) return [];
   const excludes = [...DEFAULT_EXCLUDES, ...(scan.exclude ?? [])];
-  if (scan.include !== undefined) {
-    if (scan.include.length === 0) return [];
-    return ts.sys.readDirectory(root, TS_EXTENSIONS, excludes, scan.include).map((file) => resolve(file)).sort();
-  }
-
   const configPath = join(root, "tsconfig.json");
-  if (!ts.sys.fileExists(configPath)) {
-    return ts.sys.readDirectory(root, TS_EXTENSIONS, excludes, ["**/*"]).map((file) => resolve(file)).sort();
-  }
+  const eligible = () => ts.sys.readDirectory(root, TS_EXTENSIONS, excludes, scan.include ?? ["**/*"])
+    .map((file) => resolve(file)).sort();
+  if (scan.include !== undefined || !ts.sys.fileExists(configPath)) return eligible().map((path) => ({ path }));
 
-  const configured = new Set<string>();
-  collectTsconfigFiles(configPath, configured, new Set());
-  const allowed = new Set(
-    ts.sys.readDirectory(root, TS_EXTENSIONS, excludes, ["**/*"]).map((file) => resolve(file)),
-  );
-  return [...configured].filter((file) => allowed.has(file)).sort();
+  const configured = new Map<string, string[]>();
+  try {
+    await visitTypeScriptConfigs(configPath, (files, owner) => {
+      for (const file of files) {
+        if (!EXT.test(file)) continue;
+        const path = resolve(file);
+        const owners = configured.get(path);
+        if (owners) owners.push(owner);
+        else configured.set(path, [owner]);
+      }
+      return false;
+    });
+  } catch (error) {
+    throw new Error(`sqlx-js scan: ${(error as Error).message}`, { cause: error });
+  }
+  return eligible().flatMap((path) => {
+    const configPaths = configured.get(path);
+    return configPaths === undefined ? [] : [{ path, configPaths }];
+  });
 }
 
 type SqlBinding = {
@@ -207,23 +202,33 @@ function classifyDefinitionCallee(expression: Ts.Expression, scope: ScopeState):
     : null;
 }
 
-export function scanFile(
-  absPath: string,
+export async function scanFile(
+  { path: absPath, configPaths }: ScanSourceFile,
   root: string,
   modules: readonly string[] = DEFAULT_SQLX_MODULES,
   profileNames: readonly string[] = [],
   transactionOnlyProfileNames: readonly string[] = [],
-  localClientCache?: Map<string, ReturnType<typeof resolveLocalClientExports>>,
-): QueryCallSite[] {
+  clientScan?: LocalClientScan,
+): Promise<QueryCallSite[]> {
   const text = readFileSync(absPath, "utf8");
-  const source = ts.createSourceFile(absPath, text, ts.ScriptTarget.ESNext, false, scriptKind(absPath));
-  const parseDiagnostics = (source as Ts.SourceFile & { parseDiagnostics?: readonly Ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];
-  const parseError = parseDiagnostics.find((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
+  const parse = (input: string) => ts.createSourceFile(absPath, input, ts.ScriptTarget.ESNext, false, scriptKind(absPath));
+  let source = parse(text);
+  const fileRel = relative(root, absPath).replace(/\\/g, "/");
+  let parseError = sourceParseError(source);
+  if (parseError) {
+    const native = await normalizeNativeSource(absPath, text, configPaths);
+    if (native && "message" in native) {
+      throw new ScanError(fileRel, native.line, native.column, native.message);
+    }
+    if (native) {
+      source = parse(native.text);
+      parseError = sourceParseError(source);
+    }
+  }
   if (parseError) {
     const start = parseError.start ?? 0;
     const { line, character } = source.getLineAndCharacterOfPosition(start);
-    const file = relative(root, absPath).replace(/\\/g, "/");
-    throw new ScanError(file, line + 1, character + 1, ts.flattenDiagnosticMessageText(parseError.messageText, "\n"));
+    throw new ScanError(fileRel, line + 1, character + 1, ts.flattenDiagnosticMessageText(parseError.messageText, "\n"));
   }
 
   const configuredProfiles = new Set(profileNames);
@@ -232,7 +237,6 @@ export function scanFile(
     const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
     return { line: line + 1, column: character + 1 };
   };
-  const fileRel = relative(root, absPath).replace(/\\/g, "/");
   const imports = new Map<string, ScannerBinding>();
   for (const stmt of source.statements) {
     if (!ts.isImportDeclaration(stmt)) continue;
@@ -247,7 +251,7 @@ export function scanFile(
       root,
       mod.text,
       modules,
-      localClientCache,
+      clientScan,
     );
     if (localClients.size > 0 && ts.isNamedImports(nb)) {
       for (const elem of nb.elements) {
@@ -598,6 +602,11 @@ export function scanFile(
   return out;
 }
 
+function sourceParseError(source: Ts.SourceFile): Ts.DiagnosticWithLocation | undefined {
+  const { parseDiagnostics } = source as Ts.SourceFile & { parseDiagnostics?: readonly Ts.DiagnosticWithLocation[] };
+  return parseDiagnostics?.find((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
+}
+
 function scriptKind(path: string): Ts.ScriptKind {
   switch (extname(path).toLowerCase()) {
     case ".tsx": return ts.ScriptKind.TSX;
@@ -607,11 +616,12 @@ function scriptKind(path: string): Ts.ScriptKind {
   }
 }
 
-export function scanProject(
+export async function scanProject(
   root: string,
   scan: ScanConfig = {},
   profiles: readonly string[] | DatabaseProfiles = [],
-): QueryCallSite[] {
+  clientScan: LocalClientScan = { exports: new Map() },
+): Promise<QueryCallSite[]> {
   const profileMap = Array.isArray(profiles) ? undefined : profiles as DatabaseProfiles;
   const profileNames = profileMap ? Object.keys(profileMap) : profiles as readonly string[];
   const transactionOnlyProfileNames = profileMap
@@ -619,17 +629,16 @@ export function scanProject(
       .filter((profile) => profile.transactionSettings !== undefined)
       .map((profile) => profile.name)
     : [];
-  const files = findSourceFiles(root, scan);
+  const files = await findSourceFiles(root, scan);
   const out: QueryCallSite[] = [];
-  const localClientCache = new Map<string, ReturnType<typeof resolveLocalClientExports>>();
   for (const f of files) {
-    for (const site of scanFile(
+    for (const site of await scanFile(
       f,
       root,
       scan.modules ?? DEFAULT_SQLX_MODULES,
       profileNames,
       transactionOnlyProfileNames,
-      localClientCache,
+      clientScan,
     )) out.push(site);
   }
   return out;

@@ -26,7 +26,7 @@ existing project.
 
 ## Boundaries
 
-- PostgreSQL 16+, ESM, and the supported Node/Bun/Deno baselines are required.
+- Use PostgreSQL 16–18, ESM, and Node.js 24+ or the latest stable Bun release. PostgreSQL 19 support is experimental.
 - Do not introduce a second schema authority.
 - Do not point automatic shadow workflows at retained data.
 - Keep TypeScript as a development dependency when production does not scan

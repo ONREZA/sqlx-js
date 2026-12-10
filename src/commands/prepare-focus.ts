@@ -42,13 +42,13 @@ export function assertFocusedPrepareCatalogs(config: SqlxJsConfig, cacheDir: str
   }
 }
 
-export function selectFocusedPrepareInput(
+export async function selectFocusedPrepareInput(
   root: string,
   config: SqlxJsConfig,
   cacheDir: string,
   focus: PrepareFocus,
-): FocusedPrepareSelection {
-  const projectSites = scanProject(root, config.scan, config.profiles ?? {});
+): Promise<FocusedPrepareSelection> {
+  const projectSites = await scanProject(root, config.scan, config.profiles ?? {});
   const selectedFiles = focus.include.length === 0
     ? undefined
     : new Set(ts.sys.readDirectory(root, SOURCE_EXTENSIONS, undefined, [...focus.include]).map((file) => resolve(file)));

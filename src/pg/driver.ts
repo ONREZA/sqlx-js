@@ -864,6 +864,7 @@ function builtinParsers(temporalApi: TemporalApi): Record<number, (value: string
     2278: () => undefined,
     3802: (value) => parseJsonResult(value, temporalApi),
     5069: BigInt,
+    6437: BigInt,
   };
   for (const oid of builtinArrayOids()) {
     const elementOid = arrayElementOid(oid);
@@ -891,6 +892,7 @@ function builtinSerializers(temporalApi: TemporalApi): Record<number, (value: un
     ...postgresTemporalSerializers(temporalApi),
     3802: serializeJson,
     5069: String,
+    6437: String,
   };
   for (const oid of builtinArrayOids()) {
     const elementOid = arrayElementOid(oid);

@@ -133,3 +133,10 @@ test("stable catalog and text-search OIDs map to their actual element types", ()
   expect(oidToTs(4073).ts).toBe("(string | null)[]");
   expect(oidToTs(5039).ts).toBe("(string | null)[]");
 });
+
+test("PostgreSQL 19 object identifier types map as scalars and arrays", () => {
+  expect(oidToTs(6437)).toEqual({ ts: "bigint", bigint: true });
+  expect(oidToTs(6442)).toEqual({ ts: "(bigint | null)[]", bigint: true });
+  expect(oidToTs(6490).ts).toBe("string");
+  expect(oidToTs(6491).ts).toBe("(string | null)[]");
+});

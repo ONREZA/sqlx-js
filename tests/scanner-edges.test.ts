@@ -19,7 +19,7 @@ function setup(files: Record<string, string>) {
   }
 }
 
-test("namespace import: bs.sql(...) is detected", () => {
+test("namespace import: bs.sql(...) is detected", async () => {
   setup({
     "a.ts":
       "import * as bs from \"@onreza/sqlx-js\";\n" +
@@ -29,7 +29,7 @@ test("namespace import: bs.sql(...) is detected", () => {
       "await bs.sql.optional(\"SELECT 3\");\n" +
       "await bs.sql.execute(\"UPDATE jobs SET active = false\");\n",
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(4);
   expect(sites.map((s) => s.query)).toEqual([
     "SELECT 1",
@@ -39,7 +39,7 @@ test("namespace import: bs.sql(...) is detected", () => {
   ]);
 });
 
-test("namespace import: bs.sql.file(...) / bs.sql.file.one(...)", () => {
+test("namespace import: bs.sql.file(...) / bs.sql.file.one(...)", async () => {
   setup({
     "a.ts":
       "import * as bs from \"@onreza/sqlx-js\";\n" +
@@ -48,7 +48,7 @@ test("namespace import: bs.sql.file(...) / bs.sql.file.one(...)", () => {
       "await bs.sql.file.execute(\"./q.sql\");\n",
     "q.sql": "SELECT 1\n",
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(3);
   for (const s of sites) {
     expect(s.kind).toBe("file");
@@ -56,7 +56,7 @@ test("namespace import: bs.sql.file(...) / bs.sql.file.one(...)", () => {
   }
 });
 
-test("namespace import: bs.sql.transaction(tx => tx(...))", () => {
+test("namespace import: bs.sql.transaction(tx => tx(...))", async () => {
   setup({
     "a.ts":
       "import * as bs from \"@onreza/sqlx-js\";\n" +
@@ -64,12 +64,12 @@ test("namespace import: bs.sql.transaction(tx => tx(...))", () => {
       "  await tx(\"SELECT inside\");\n" +
       "});\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites).toHaveLength(1);
   expect(sites[0]!.query).toBe("SELECT inside");
 });
 
-test("createSqlClient: scoped sql surface is detected", () => {
+test("createSqlClient: scoped sql surface is detected", async () => {
   setup({
     "a.ts":
       "import { createSqlClient as createDatabase } from \"@onreza/sqlx-js\";\n" +
@@ -83,7 +83,7 @@ test("createSqlClient: scoped sql surface is detected", () => {
     "q.sql": "SELECT from_file\n",
   });
 
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites.map((site) => site.query)).toEqual([
     "SELECT scoped",
     "SELECT one",
@@ -93,7 +93,7 @@ test("createSqlClient: scoped sql surface is detected", () => {
   expect(sites[2]!.kind).toBe("file");
 });
 
-test("createSqlClient profile is attached to direct and transactional queries", () => {
+test("createSqlClient profile is attached to direct and transactional queries", async () => {
   setup({
     "a.ts":
       "import { createSqlClient } from \"@onreza/sqlx-js\";\n" +
@@ -106,11 +106,11 @@ test("createSqlClient profile is attached to direct and transactional queries", 
       "});\n",
   });
 
-  const sites = scanProject(tmp, {}, ["api", "worker"]).sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp, {}, ["api", "worker"])).sort((a, b) => a.line - b.line);
   expect(sites.map((site) => site.profiles)).toEqual([["api"], ["api"]]);
 });
 
-test("contextual profiles require transaction-scoped query sites", () => {
+test("contextual profiles require transaction-scoped query sites", async () => {
   const profiles = {
     api: {
       name: "api",
@@ -125,7 +125,7 @@ test("contextual profiles require transaction-scoped query sites", () => {
       "const requestSql = db.sql.with({ timeoutMs: 100 });\n" +
       "await requestSql(\"SELECT direct\");\n",
   });
-  expect(() => scanProject(tmp, {}, profiles)).toThrow(
+  await expect(scanProject(tmp, {}, profiles)).rejects.toThrow(
     /profile "api" requires transaction settings.*inside sql\.transaction/,
   );
 
@@ -138,13 +138,13 @@ test("contextual profiles require transaction-scoped query sites", () => {
       "  await requestTx(\"SELECT scoped\");\n" +
       "});\n",
   });
-  expect(scanProject(tmp, {}, profiles)[0]).toMatchObject({
+  expect((await scanProject(tmp, {}, profiles))[0]).toMatchObject({
     query: "SELECT scoped",
     profiles: ["api"],
   });
 });
 
-test("createSqlClient profile survives transparent TypeScript expressions", () => {
+test("createSqlClient profile survives transparent TypeScript expressions", async () => {
   setup({
     "a.ts":
       "import { createSqlClient, type DatabaseProfile } from \"@onreza/sqlx-js\";\n" +
@@ -152,17 +152,17 @@ test("createSqlClient profile survives transparent TypeScript expressions", () =
       "await db.sql(\"SELECT direct\");\n",
   });
 
-  expect(scanProject(tmp, {}, ["api"])[0]?.profiles).toEqual(["api"]);
+  expect((await scanProject(tmp, {}, ["api"]))[0]?.profiles).toEqual(["api"]);
 });
 
-test("profiled projects reject unassigned and unknown client queries", () => {
+test("profiled projects reject unassigned and unknown client queries", async () => {
   setup({
     "a.ts":
       "import { createSqlClient } from \"@onreza/sqlx-js\";\n" +
       "const db = createSqlClient();\n" +
       "await db.sql(\"SELECT unassigned\");\n",
   });
-  expect(() => scanProject(tmp, {}, ["api"])).toThrow(/query has no connection profile/);
+  await expect(scanProject(tmp, {}, ["api"])).rejects.toThrow(/query has no connection profile/);
 
   setup({
     "a.ts":
@@ -170,7 +170,7 @@ test("profiled projects reject unassigned and unknown client queries", () => {
       "const db = createSqlClient(undefined, { profile: profiles.missing });\n" +
       "await db.sql(\"SELECT unknown\");\n",
   });
-  expect(() => scanProject(tmp, {}, ["api"])).toThrow(/unknown profile \"missing\"/);
+  await expect(scanProject(tmp, {}, ["api"])).rejects.toThrow(/unknown profile \"missing\"/);
 
   setup({
     "a.ts":
@@ -178,10 +178,10 @@ test("profiled projects reject unassigned and unknown client queries", () => {
       "let db = createSqlClient(undefined, { profile: profiles.api });\n" +
       "await db.sql(\"SELECT mutable\");\n",
   });
-  expect(() => scanProject(tmp, {}, ["api"])).toThrow(/createSqlClient bindings must use const/);
+  await expect(scanProject(tmp, {}, ["api"])).rejects.toThrow(/createSqlClient bindings must use const/);
 });
 
-test("namespace createSqlClient is detected and a local client shadow is ignored", () => {
+test("namespace createSqlClient is detected and a local client shadow is ignored", async () => {
   setup({
     "a.ts":
       "import * as sqlx from \"@onreza/sqlx-js\";\n" +
@@ -193,10 +193,10 @@ test("namespace createSqlClient is detected and a local client shadow is ignored
       "void inner;\n",
   });
 
-  expect(scanProject(tmp).map((site) => site.query)).toEqual(["SELECT scoped"]);
+  expect((await scanProject(tmp)).map((site) => site.query)).toEqual(["SELECT scoped"]);
 });
 
-test("alias shadowing: local `const sql = ...` removes alias inside the block", () => {
+test("alias shadowing: local `const sql = ...` removes alias inside the block", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -207,11 +207,11 @@ test("alias shadowing: local `const sql = ...` removes alias inside the block", 
       "await sql(\"SELECT outer\");\n" +
       "void inner;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT outer"]);
 });
 
-test("transaction with destructuring parameter does not crash", () => {
+test("transaction with destructuring parameter does not crash", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -219,12 +219,11 @@ test("transaction with destructuring parameter does not crash", () => {
       "  return x;\n" +
       "});\n",
   });
-  expect(() => scanProject(tmp)).not.toThrow();
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites).toHaveLength(0);
 });
 
-test("transaction tx renamed via shadowing inside callback", () => {
+test("transaction tx renamed via shadowing inside callback", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -234,12 +233,12 @@ test("transaction tx renamed via shadowing inside callback", () => {
       "  return tx2;\n" +
       "});\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites).toHaveLength(1);
   expect(sites[0]!.query).toBe("SELECT real");
 });
 
-test("destructured `{ sql }` re-binding shadows imported alias", () => {
+test("destructured `{ sql }` re-binding shadows imported alias", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -250,22 +249,22 @@ test("destructured `{ sql }` re-binding shadows imported alias", () => {
       "await sql(\"SELECT keep\");\n" +
       "void inner;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT keep"]);
 });
 
-test("FunctionDeclaration with the same name as sql alias shadows the import", () => {
+test("FunctionDeclaration with the same name as sql alias shadows the import", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "function sql(_q: string) { return Promise.resolve([]); }\n" +
       "await sql(\"SHOULD NOT BE SCANNED\");\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites).toHaveLength(0);
 });
 
-test("catch (sql) shadows the import inside the catch block", () => {
+test("catch (sql) shadows the import inside the catch block", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -275,11 +274,11 @@ test("catch (sql) shadows the import inside the catch block", () => {
       "  void (sql as any)(\"SHOULD NOT BE SCANNED\");\n" +
       "}\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT outside"]);
 });
 
-test("namespace import: namespace identifier shadowed locally", () => {
+test("namespace import: namespace identifier shadowed locally", async () => {
   setup({
     "a.ts":
       "import * as bs from \"@onreza/sqlx-js\";\n" +
@@ -290,11 +289,11 @@ test("namespace import: namespace identifier shadowed locally", () => {
       "}\n" +
       "void inner;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.some((s) => s.query === "SELECT outer")).toBe(true);
 });
 
-test("namespace import: function parameter shadows namespace inside body", () => {
+test("namespace import: function parameter shadows namespace inside body", async () => {
   setup({
     "a.ts":
       "import * as bs from \"@onreza/sqlx-js\";\n" +
@@ -304,11 +303,11 @@ test("namespace import: function parameter shadows namespace inside body", () =>
       "await bs.sql(\"SELECT outer\");\n" +
       "void inner;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT outer"]);
 });
 
-test("alias import: function parameter shadows sql alias inside body", () => {
+test("alias import: function parameter shadows sql alias inside body", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -316,11 +315,11 @@ test("alias import: function parameter shadows sql alias inside body", () => {
       "await sql(\"SELECT outer\");\n" +
       "void inner;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT outer"]);
 });
 
-test(".tsx file: sql() inside JSX is discovered", () => {
+test(".tsx file: sql() inside JSX is discovered", async () => {
   setup({
     "page.tsx":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -330,11 +329,11 @@ test(".tsx file: sql() inside JSX is discovered", () => {
       "}\n" +
       "void Page;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT 1 FROM jsx_users"]);
 });
 
-test(".ts file: angle-bracket type assertions do not hide later queries", () => {
+test(".ts file: angle-bracket type assertions do not hide later queries", async () => {
   setup({
     "query.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -342,16 +341,16 @@ test(".ts file: angle-bracket type assertions do not hide later queries", () => 
       "await sql(\"SELECT 1 FROM typed_users\");\n" +
       "void value;\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.map((s) => s.query)).toEqual(["SELECT 1 FROM typed_users"]);
 });
 
-test("syntax errors fail scanning before generated artifacts can be replaced", () => {
+test("syntax errors fail scanning before generated artifacts can be replaced", async () => {
   setup({
     "broken.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "await sql(\"SELECT 1\");\n" +
       "const broken = ;\n",
   });
-  expect(() => scanProject(tmp)).toThrow(/broken\.ts:3:/);
+  await expect(scanProject(tmp)).rejects.toThrow(/broken\.ts:3:/);
 });

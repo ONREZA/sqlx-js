@@ -31,7 +31,7 @@ export type ExecuteResult = {
 };
 
 export function json<T>(value: T & JsonCompatible<T>): SqlxJson<T> {
-  return createSqlxJson(value);
+  return createSqlxJson<T>(value);
 }
 
 export function array<const Values extends readonly unknown[]>(

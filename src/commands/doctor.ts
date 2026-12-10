@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import ts from "../typescript-api";
 import { assertCacheManifest } from "../cache";
 import {
   assertSupportedRuntime,
@@ -15,6 +14,7 @@ import { mergeExtensionTypes } from "../pg/extensions";
 import { SchemaCache } from "../pg/schema";
 import { validateColumnAssertions } from "../config-column-assertions";
 import { scanProject, type QueryCallSite } from "../scan/scanner";
+import { visitTypeScriptConfigs } from "../scan/tsconfig";
 import { embeddedSqlOutputPath } from "../embedded-sql";
 import { enumCatalogOutputPath } from "../enum-catalog";
 import { errorCatalogOutputPath } from "../error-catalog";
@@ -298,45 +298,18 @@ function rlsDoctorCheck(profiles: Record<string, RlsProfileAudit>): DoctorCheck 
     };
 }
 
-function tsconfigIncludes(root: string, file: string): { ok: boolean; message: string } {
+async function tsconfigIncludes(root: string, file: string): Promise<{ ok: boolean; message: string }> {
   const path = join(root, "tsconfig.json");
   if (!existsSync(path)) return { ok: false, message: `tsconfig.json not found at ${path}` };
   const target = resolve(file);
-  const visited = new Set<string>();
-  const visit = (configPath: string): { included: boolean; error?: string } => {
-    const resolvedConfig = resolve(configPath);
-    if (visited.has(resolvedConfig)) return { included: false };
-    visited.add(resolvedConfig);
-    const read = ts.readConfigFile(resolvedConfig, ts.sys.readFile);
-    if (read.error) {
-      return { included: false, error: ts.flattenDiagnosticMessageText(read.error.messageText, "\n") };
-    }
-    const parsed = ts.parseJsonConfigFileContent(
-      read.config,
-      ts.sys,
-      resolve(resolvedConfig, ".."),
-      undefined,
-      resolvedConfig,
-    );
-    if (parsed.errors.length > 0) {
-      return {
-        included: false,
-        error: parsed.errors.map((error) => ts.flattenDiagnosticMessageText(error.messageText, "\n")).join("; "),
-      };
-    }
-    if (parsed.fileNames.some((name) => resolve(name) === target)) return { included: true };
-    for (const reference of parsed.projectReferences ?? []) {
-      const result = visit(ts.resolveProjectReferencePath(reference));
-      if (result.included || result.error) return result;
-    }
-    return { included: false };
-  };
-  const result = visit(path);
-  if (result.error) return { ok: false, message: result.error };
-  const included = result.included;
-  return included
-    ? { ok: true, message: `${file} is included by tsconfig.json` }
-    : { ok: false, message: `${file} is not included by tsconfig.json` };
+  try {
+    const included = await visitTypeScriptConfigs(path, (files) => files.some((name) => resolve(name) === target));
+    return included
+      ? { ok: true, message: `${file} is included by tsconfig.json` }
+      : { ok: false, message: `${file} is not included by tsconfig.json` };
+  } catch (error) {
+    return { ok: false, message: (error as Error).message };
+  }
 }
 
 export async function inspectDoctor(opts: DoctorOptions): Promise<DoctorCheck[]> {
@@ -347,7 +320,9 @@ export async function inspectDoctor(opts: DoctorOptions): Promise<DoctorCheck[]>
     checks.push({
       name: "runtime",
       status: "ok",
-      message: `${runtime.runtime} ${runtime.version} satisfies the supported baseline`,
+      message: runtime.runtime === "bun"
+        ? `Bun ${runtime.version} detected. sqlx-js supports the latest stable Bun release.`
+        : `node ${runtime.version} satisfies the supported baseline`,
     });
   } catch (e) {
     checks.push({ name: "runtime", status: "error", message: (e as Error).message });
@@ -427,7 +402,7 @@ export async function inspectDoctor(opts: DoctorOptions): Promise<DoctorCheck[]>
     configLoaded ? configuredGeneratedPaths(opts.root, config) : [],
   ));
 
-  const tsconfig = tsconfigIncludes(opts.root, opts.dtsPath);
+  const tsconfig = await tsconfigIncludes(opts.root, opts.dtsPath);
   checks.push({
     name: "tsconfig",
     status: tsconfig.ok ? "ok" : "error",
@@ -436,7 +411,7 @@ export async function inspectDoctor(opts: DoctorOptions): Promise<DoctorCheck[]>
 
   if (configLoaded) {
     try {
-      const parameterized = scanProject(opts.root, config.scan, config.profiles)
+      const parameterized = (await scanProject(opts.root, config.scan, config.profiles))
         .filter((site) => site.paramCount > 0);
       const definitions = parameterized.filter((site) => site.origin === "definition");
       const executions = parameterized.filter((site) => site.origin === "execution");

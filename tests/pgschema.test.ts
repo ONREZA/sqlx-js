@@ -254,7 +254,7 @@ test("runPgschemaInstall downloads and verifies the project-locked binary", asyn
   }
 });
 
-test("runPgschemaInstall creates a missing lock unless frozen", async () => {
+test("runPgschemaInstall locks the newest supported major unless frozen", async () => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-pgschema-first-install-"));
   const body = Buffer.from("#!/bin/sh\nprintf 'pgschema first install\\n'\n");
   const digest = sha256(body);
@@ -264,8 +264,13 @@ test("runPgschemaInstall creates a missing lock unless frozen", async () => {
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     fetches += 1;
     const url = String(input);
-    if (url === releaseUrl) return new Response(JSON.stringify([githubRelease("1.13.3", digest)]));
-    if (url.startsWith(`${downloadBaseUrl}/v1.13.3/`)) return new Response(body);
+    if (url === releaseUrl) return new Response(JSON.stringify([
+      githubRelease("2.0.1", digest),
+      githubRelease("1.15.0", digest),
+      githubRelease("2.1.0", digest),
+      githubRelease("3.0.0", digest),
+    ]));
+    if (url.startsWith(`${downloadBaseUrl}/v2.0.1/`)) return new Response(body);
     return new Response(null, { status: 404 });
   };
 
@@ -274,7 +279,7 @@ test("runPgschemaInstall creates a missing lock unless frozen", async () => {
     expect(fetches).toBe(0);
 
     await runPgschemaInstall({ root, releasesUrl: releaseUrl, downloadBaseUrl, fetchImpl, log: () => {} });
-    expect(readPgschemaLock(root).version).toBe("1.13.3");
+    expect(readPgschemaLock(root).version).toBe("2.0.1");
     expect(fetches).toBe(2);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -299,9 +304,12 @@ test("pgschema install and update reject a missing project root before network a
   }
 });
 
-test("runPgschemaUpdate installs the latest patch of the locked minor before replacing the lock", async () => {
+test.each([
+  ["1.13.2", "1.13.3"],
+  ["2.0.0", "2.0.1"],
+])("runPgschemaUpdate installs the latest patch within the locked line (%s to %s)", async (previous, next) => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-pgschema-update-"));
-  const oldLock = pgschemaLock("1.13.2", "b".repeat(64));
+  const oldLock = pgschemaLock(previous, "b".repeat(64));
   const body = Buffer.from("#!/bin/sh\nprintf 'pgschema updated\\n'\n");
   const nextDigest = sha256(body);
   const releaseUrl = "https://releases.test/pgschema";
@@ -312,8 +320,10 @@ test("runPgschemaUpdate installs the latest patch of the locked minor before rep
     if (url === releaseUrl) return new Response(JSON.stringify([
       githubRelease("1.15.0", nextDigest),
       githubRelease("1.13.3", nextDigest),
+      githubRelease("2.0.1", nextDigest),
+      githubRelease("2.1.0", nextDigest),
     ]));
-    if (url.startsWith(`${downloadBaseUrl}/v1.13.3/`)) return new Response(body);
+    if (url.startsWith(`${downloadBaseUrl}/v${next}/`)) return new Response(body);
     return new Response(null, { status: 404 });
   };
 
@@ -322,9 +332,9 @@ test("runPgschemaUpdate installs the latest patch of the locked minor before rep
     await runPgschemaUpdate({ root, releasesUrl: releaseUrl, downloadBaseUrl, fetchImpl, log: (msg) => logs.push(msg) });
 
     const lock = readPgschemaLock(root);
-    expect(lock.version).toBe("1.13.3");
+    expect(lock.version).toBe(next);
     expect(readFileSync(managedPgschemaPath(root, lock), "utf8")).toBe(body.toString());
-    expect(logs.join("\n")).toContain("from v1.13.2 to v1.13.3");
+    expect(logs.join("\n")).toContain(`from v${previous} to v${next}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -380,9 +390,9 @@ test("runPgschemaUpdate leaves an already-current lock byte-for-byte unchanged",
 test("readPgschemaLock rejects versions outside the supported range", () => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-pgschema-range-"));
   try {
-    for (const version of ["1.12.5", "1.16.0", "2.0.0"]) {
+    for (const version of ["1.12.5", "1.16.0", "2.1.0", "3.0.0"]) {
       writeFileSync(pgschemaLockPath(root), JSON.stringify(pgschemaLock(version, "d".repeat(64))));
-      expect(() => readPgschemaLock(root)).toThrow("outside the supported range >=1.13 <1.16");
+      expect(() => readPgschemaLock(root)).toThrow("outside the supported range >=1.13 <1.16 or >=2.0 <2.1");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -22,8 +22,7 @@ reproduce it. Remove credentials and private data.
 Requirements:
 
 - Node.js 24 or newer
-- Bun 1.4 or newer
-- Deno 2.9 or newer for Deno package smoke tests
+- Latest stable Bun release
 - Docker for the PostgreSQL integration suite
 - PostgreSQL 16 or newer when using an external database
 
@@ -78,7 +77,6 @@ Docker is unavailable. Runtime or packaging changes should also run:
 
 ```bash
 bun run test:node-package
-bun run test:deno-package
 ```
 
 These package smoke tests require `DATABASE_URL`. Changes to inference should

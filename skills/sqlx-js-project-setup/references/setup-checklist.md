@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- PostgreSQL 16 or newer.
-- Node.js 24+, Bun 1.4+, or Deno 2.9+.
+- PostgreSQL 16–18. PostgreSQL 19 support is experimental.
+- Node.js 24+ or the latest stable Bun release.
 - TypeScript 6.x or TypeScript 7.x with `@typescript/typescript6` for scanning commands.
 - ES2025 or newer runtime semantics.
 - ESM project configuration.

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -475,19 +475,76 @@ try {
   for (const packages of [
     ["typescript@>=6 <7"],
     ["typescript@^7.0.2", "@typescript/typescript6@^6.0.2"],
+    ["typescript@7.1.1-rc", "@typescript/typescript6@^6.0.2"],
   ]) {
     run("npm", ["install", ...packages, "--ignore-scripts", "--no-package-lock", "--no-audit", "--no-fund"], temp);
+    run(process.execPath, [join(temp, "node_modules/typescript/bin/tsc"), "-p", join(temp, "tsconfig.json")], temp);
     if (packages.length === 1) {
       if (existsSync(join(temp, "node_modules/@typescript/typescript6"))) {
         throw new Error("packed TypeScript 6 smoke unexpectedly installed the classic compatibility package");
       }
-      run(process.execPath, [join(temp, "node_modules/typescript/bin/tsc"), "-p", join(temp, "tsconfig.json")], temp);
     }
     const report = JSON.parse(run("node", [cliPath, "prepare", "--strict-inference", "--json", "--root", scannerRoot], temp));
     if (report.ok !== true || report.sites !== 1 || report.entries !== 1) {
       throw new Error(`packed prepare did not validate the probe using ${packages.join(" and ")}`);
     }
     process.stdout.write(`packed prepare ok using ${packages.join(" and ")}\n`);
+  }
+
+  const project = join(scannerRoot, "project");
+  const shared = join(scannerRoot, "shared");
+  mkdirSync(join(project, "node_modules"), { recursive: true });
+  mkdirSync(shared);
+  renameSync(join(temp, "node_modules/typescript"), join(project, "node_modules/typescript"));
+  writeFileSync(join(scannerRoot, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { target: "esnext", module: "esnext", moduleResolution: "bundler", lib: ["esnext", "dom"] },
+    files: ["shared/queries.ts", "shared/assets.d.ts"],
+    references: [{ path: "./project/tsconfig.build.json" }],
+  }));
+  const projectConfig = join(project, "tsconfig.build.json");
+  writeFileSync(projectConfig, JSON.stringify({
+    compilerOptions: {
+      target: "es2026",
+      module: "esnext",
+      moduleResolution: "bundler",
+      lib: ["esnext", "dom"],
+      strict: true,
+      skipLibCheck: true,
+      disableDynamicImportExtensionRewriting: true,
+    },
+    files: ["../shared/queries.ts", "../shared/assets.d.ts", "../sqlx-js-env.d.ts"],
+  }));
+  writeFileSync(join(shared, "assets.d.ts"), 'declare module "*" with { type: "text" } { const text: string; export default text; }\n');
+  const query = join(shared, "queries.ts");
+  const source = '\uFEFFimport source wasm from "./probe.wasm";\r\n'
+    + 'import { defineQuery } from "@onreza/sqlx-js";\r\n'
+    + 'export const probe = defineQuery.one("SELECT 71::int4 AS compiler_probe");\r\n';
+  writeFileSync(query, source);
+  for (const runner of ["node", "bun"]) {
+    const report = JSON.parse(run(runner, [cliPath, "prepare", "--strict-inference", "--json", "--root", scannerRoot], temp));
+    if (report.ok !== true || report.sites !== 1 || report.entries !== 1) {
+      throw new Error(`packed prepare under ${runner} did not scan the TypeScript 7.1 project reference`);
+    }
+  }
+  run(process.execPath, [join(project, "node_modules/typescript/bin/tsc"), "--noEmit", "-p", projectConfig], temp);
+  const doctor = spawnSync("node", [cliPath, "doctor", "--json", "--root", scannerRoot], {
+    cwd: temp,
+    encoding: "utf8",
+    env: process.env,
+  });
+  if (JSON.parse(doctor.stdout).checks.find((check) => check.name === "tsconfig")?.status !== "ok") {
+    throw new Error("packed doctor did not recognize the TypeScript 7.1 configuration");
+  }
+  writeFileSync(query, source + "const broken = ;\r\n");
+  const invalid = spawnSync("node", [cliPath, "prepare", "--check", "--json", "--root", scannerRoot], {
+    cwd: temp,
+    encoding: "utf8",
+    env: process.env,
+  });
+  if (invalid.status !== 1 || !JSON.parse(invalid.stdout).diagnostics.some((diagnostic) =>
+    diagnostic.phase === "scan" && diagnostic.file === "shared/queries.ts" && diagnostic.line === 4 && diagnostic.column === 16,
+  )) {
+    throw new Error("packed prepare accepted invalid TypeScript 7.1 source");
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });

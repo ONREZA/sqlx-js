@@ -120,14 +120,6 @@ function runClients(name, config) {
   const clientScript = join(root, "scripts/postgres-auth-tls-client.mjs");
   process.stdout.write(run("node", [clientScript, configPath]) + "\n");
   process.stdout.write(run("bun", [clientScript, configPath]) + "\n");
-  process.stdout.write(run("deno", [
-    "run",
-    "--allow-env=SQLX_JS_FILE_ROOT",
-    "--allow-net",
-    `--allow-read=${root},${temp}`,
-    clientScript,
-    configPath,
-  ]) + "\n");
 }
 
 function installServerCertificate(name) {

@@ -123,7 +123,7 @@ included in target summaries or diagnostics.
   cross-runtime auth/TLS, and watch tests.
 - Full Bun unit and PostgreSQL integration suite.
 - Example TypeScript check and runtime-boundary test.
-- Packed Node/Bun and Deno database smoke tests.
+- Packed Node.js and Bun database smoke tests.
 
 ## Unsupported libpq surfaces
 

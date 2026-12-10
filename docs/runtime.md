@@ -342,7 +342,7 @@ await db.ready({ timeoutMs: 5_000 });
 ```
 
 There is no runtime filesystem lookup. The JSON is a generated, committed
-artifact and works with the supported Node, Bun, and Deno baselines. For a
+artifact and works with the supported Node.js and Bun runtimes. For a
 profiled client, pass the same JSON together with the exact generated profile;
 the runtime selects that profile's query map and verifies its PostgreSQL role.
 

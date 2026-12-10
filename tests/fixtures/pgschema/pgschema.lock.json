@@ -1,23 +1,23 @@
 {
   "lockfileVersion": 1,
   "source": "github:pgplex/pgschema",
-  "version": "1.15.0",
+  "version": "2.0.1",
   "assets": {
     "darwin-amd64": {
-      "name": "pgschema-1.15.0-darwin-amd64",
-      "sha256": "1447fb5a11344cd2643d7a81ccbb7f0ca9a0ca1c2ff3b8c74bbb03a62117da06"
+      "name": "pgschema-2.0.1-darwin-amd64",
+      "sha256": "2bee2e3ac48c4bcce0d7c4791954e2b7abede5ef378c800d485a815401b0e5ad"
     },
     "darwin-arm64": {
-      "name": "pgschema-1.15.0-darwin-arm64",
-      "sha256": "00561da57be0f185b1ea67b2328db233a394ed172478998db7dfd65b8400c07f"
+      "name": "pgschema-2.0.1-darwin-arm64",
+      "sha256": "2e0e92324456dcc10beb4b6db71574173e1e549a9f1fa9e7e9ac64bd2024c7f2"
     },
     "linux-amd64": {
-      "name": "pgschema-1.15.0-linux-amd64",
-      "sha256": "51a5315cf8f27ab8bc3379aa29f0a8eed1aa73b8fa7e1f4fb1f1e303bc6481bb"
+      "name": "pgschema-2.0.1-linux-amd64",
+      "sha256": "de5999f118e9b504b38d4edf0185b889865d406ac6594128ade0c08b94fec2ea"
     },
     "linux-arm64": {
-      "name": "pgschema-1.15.0-linux-arm64",
-      "sha256": "b9372db102c048e65f56ffe3294b2a6d8fab197db58a963da2d6fa659085e599"
+      "name": "pgschema-2.0.1-linux-arm64",
+      "sha256": "5fcf4c6a3fc9b6ec8ab3d9eb60f4c30943e034136f9a6acbaa32b5dffd5b9d4c"
     }
   }
 }

@@ -21,6 +21,7 @@ import {
   type DatabaseTargetSummary,
 } from "../pg/target-summary";
 import { findSourceFiles, scanFile, scanProject, ScanError, type QueryCallSite } from "../scan/scanner";
+import type { LocalClientScan } from "../scan/client-bindings";
 
 const EXT_RE = /\.(ts|tsx|mts|cts|sql)$/;
 const SKIP_DIRS = ["node_modules", ".git", ".sqlx-js", "dist", "build", ".next"];
@@ -136,15 +137,14 @@ export async function prepareWatchedOnce(
     || clientBindingChanged;
   let nextSites: Map<string, QueryCallSite[]>;
   let changedFps = new Set<string>();
+  const dependencies = new Set<string>();
+  const clientScan: LocalClientScan = { exports: new Map(), dependencies };
   if (full) {
-    const sites = active.scanProject(opts.root, currentConfig.scan, currentConfig.profiles ?? {});
+    // A failed full scan must retry the project graph on the next change.
+    state.sitesByFile = undefined;
+    const sites = await active.scanProject(opts.root, currentConfig.scan, currentConfig.profiles ?? {}, clientScan);
     nextSites = groupSites(sites);
     changedFps = new Set(sites.flatMap(siteFingerprints));
-    state.clientBindingFiles = new Set(
-      active.findSourceFiles(opts.root, currentConfig.scan)
-        .map((file) => projectPath(opts.root, file))
-        .filter((file) => isClientBindingGraphFile(opts.root, file)),
-    );
   } else {
     const previousSites = state.sitesByFile!;
     const dirtyFiles = state.dirtyFiles ?? new Set<string>();
@@ -161,7 +161,8 @@ export async function prepareWatchedOnce(
       }
     }
     nextSites = new Map(previousSites);
-    const allowed = new Set(active.findSourceFiles(opts.root, currentConfig.scan).map((file) => projectPath(opts.root, file)));
+    const allowed = new Map((await active.findSourceFiles(opts.root, currentConfig.scan))
+      .map((file) => [projectPath(opts.root, file.path), file]));
     for (const source of nextSites.keys()) {
       if (!allowed.has(source)) affectedSources.add(source);
     }
@@ -171,19 +172,20 @@ export async function prepareWatchedOnce(
         for (const site of previous) {
           for (const fp of siteFingerprints(site)) changedFps.add(fp);
         }
-        const absolute = resolve(opts.root, source);
-        if (!existsSync(absolute) || !allowed.has(source)) {
+        const file = allowed.get(source);
+        if (!file || !existsSync(file.path)) {
           nextSites.delete(source);
           continue;
         }
-        const scanned = active.scanFile(
-          absolute,
+        const scanned = await active.scanFile(
+          file,
           opts.root,
           currentConfig.scan?.modules,
           Object.keys(currentConfig.profiles ?? {}),
           Object.values(currentConfig.profiles ?? {})
             .filter((profile) => profile.transactionSettings !== undefined)
             .map((profile) => profile.name),
+          clientScan,
         );
         if (scanned.length > 0) nextSites.set(source, scanned);
         else nextSites.delete(source);
@@ -200,6 +202,9 @@ export async function prepareWatchedOnce(
     state.dirtyFiles = dirtyFiles;
   }
 
+  const clientBindingFiles = (full ? undefined : state.clientBindingFiles) ?? new Set<string>();
+  for (const file of dependencies) clientBindingFiles.add(projectPath(opts.root, file));
+  state.clientBindingFiles = clientBindingFiles;
   const sites = [...nextSites.values()].flat();
   const dirtyFps = state.dirtyFps ?? new Set<string>();
   const reuseCacheFps = new Set(

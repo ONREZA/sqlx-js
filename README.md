@@ -28,7 +28,7 @@ const users = await db.sql(
 // }>
 ```
 
-sqlx-js is PostgreSQL-only, ESM-only, and runs on Node.js, Bun, and Deno. The
+sqlx-js is PostgreSQL-only, ESM-only, and runs on Node.js and Bun. The
 CLI, migrations, prepare pipeline, and application runtime share an integrated
 PostgreSQL wire implementation.
 
@@ -65,8 +65,8 @@ See the [documentation index](./docs/README.md) for the complete guide set.
 
 ## Requirements
 
-- PostgreSQL 16 or newer
-- Node.js 24 or newer, Bun 1.4 or newer, or Deno 2.9 or newer
+- PostgreSQL 16–18. PostgreSQL 19 support is experimental
+- Node.js 24 or newer, or the latest stable Bun release
 - TypeScript 6.x or TypeScript 7.x with `@typescript/typescript6` for source-scanning commands
 - ES2025 or newer runtime semantics
 - Optional `temporal-polyfill` 1.x adaptive fallback when native Temporal is unavailable
@@ -94,10 +94,12 @@ projects use `@typescript/typescript6` for the source-scanning API. Run
 `node node_modules/typescript/bin/tsc` to invoke TypeScript 7 explicitly when
 your package manager links the `tsc` command to the adapter's TypeScript 6
 dependency.
+With TypeScript 7.1, sqlx-js also uses the installed compiler's native API
+for configuration and syntax that the TypeScript 6 scanner cannot read.
 
-Omit `temporal-polyfill` when every target runtime exposes native Temporal. Bun
-1.4+, official Deno 2.9 builds, and Node.js 26+ provide it by default; Node.js
-24 LTS still requires the fallback. The polyfill's root import uses native
+Omit `temporal-polyfill` when every target runtime exposes native Temporal. The
+latest Bun release and Node.js 26+ provide it by default. Node.js 24 LTS
+requires the fallback. The polyfill's root import uses native
 Temporal when available and falls back without mutating `globalThis`.
 `sqlx-js init` scaffolds that adaptive fallback by default.
 Native-only projects pass `--temporal-provider native`; the generated `db.ts`
@@ -284,9 +286,11 @@ regeneration guidance. Review the [changelog](./CHANGELOG.md), relevant
 [upgrade guide](./docs/upgrades/README.md), and
 [known limitations](./docs/limitations.md) before upgrading.
 
-The supported baseline and public contracts are tested against PostgreSQL 17
-in CI, with package smoke tests under Node.js, Bun, and Deno. PostgreSQL 16 and
-newer are supported.
+CI runs the full suite on PostgreSQL 17 and checks compatibility on
+PostgreSQL 16, 18, and experimental PostgreSQL 19. Full PostgreSQL 19 support
+depends on upstream updates to [the SQL parser](./docs/type-inference.md) and
+[managed pgschema](./docs/configuration.md). Package smoke tests run under
+Node.js and the latest stable Bun release.
 
 ## Contributing and security
 

@@ -23,15 +23,25 @@ Planning does not use `ANALYZE` and never executes the query. Statements outside
 the server-owned generic-plan surface are recorded as `parse-only`; Parse and
 Describe still validate their PostgreSQL contract.
 
-The analyzer uses the PostgreSQL 18 grammar. PostgreSQL 16 and 17 remain
-supported; the target server must accept a query before its AST is analyzed.
-Parser support does not make newer SQL syntax available on an older server.
+The target server must accept each query before the analyzer parses it with
+the PostgreSQL 18 grammar. PostgreSQL 19 support is experimental pending an
+upstream [libpg-query](https://github.com/constructive-io/libpg-query-node)
+release with PostgreSQL 19 grammar. For PostgreSQL 19 syntax such as
+`INSERT ... ON CONFLICT DO SELECT` and window `IGNORE NULLS`, `prepare` reports
+an analysis error after the server accepts the statement.
 
 ## PostgreSQL type mapping
 
 The OID returned by PostgreSQL is the starting point. Built-in scalar, array,
 range, multirange, network, geometric, text-search, JSON, and temporal types
-map to their runtime representation. Database-local metadata then resolves:
+map to their runtime representation. On PostgreSQL 19, `oid8` maps to `bigint`
+across its unsigned 64-bit range, and `regdatabase` maps to `string`.
+Their array types use the same element representations. With the built-in
+codec, update or remove any existing `columnTypes` assertion that describes
+`oid8` values as strings. Run a live `prepare` to refresh older cache entries
+that inferred these types as `unknown`.
+
+Database-local metadata resolves:
 
 - PostgreSQL enums to exact string-literal unions;
 - domains to their base type;
@@ -121,8 +131,8 @@ Array-element assertions follow the same compatibility rule.
 
 ### DML RETURNING
 
-On PostgreSQL 18, `INSERT`, `UPDATE`, and `DELETE` can return both row versions,
-including aliases declared by `RETURNING WITH`:
+Starting with PostgreSQL 18, `INSERT`, `UPDATE`, and `DELETE` can return both row
+versions, including aliases declared by `RETURNING WITH`:
 
 ```sql
 INSERT INTO returning_probe (id, value) VALUES ($1, $2)

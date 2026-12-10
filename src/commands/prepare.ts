@@ -417,7 +417,7 @@ export async function prepareOnce(
     sites = input.sites;
   } else {
     try {
-      sites = scanProject(opts.root, session.userCfg.scan, session.userCfg.profiles ?? {});
+      sites = await scanProject(opts.root, session.userCfg.scan, session.userCfg.profiles ?? {});
     } catch (error) {
       throw fatal("scan", error, session.target);
     }

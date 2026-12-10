@@ -15,7 +15,7 @@ claims separate.
 - Expected connection and backend faults: `bun run test:runtime-chaos`.
 - Authentication and TLS matrix: `bun run test:postgres-auth-tls`.
 - Published runtime import boundary: `bun run test:runtime-boundary`.
-- Packed Node/Bun or Deno behavior: package smoke scripts.
+- Packed Node.js or Bun behavior: package smoke scripts.
 
 Read [the evidence protocol](references/evidence-protocol.md) before publishing
 or comparing results.

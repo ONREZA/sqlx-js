@@ -6,7 +6,7 @@ Operational handbook for any agent (human or AI) working on this repository. Rea
 
 `sqlx-js` is a TypeScript library published as `@onreza/sqlx-js` that ports the developer experience of Rust's `sqlx` to TypeScript + PostgreSQL: you write raw SQL, a `prepare` step validates it against a live database and emits typed declarations. The library has both a CLI (`bin/sqlx-js.ts`) and a runtime (`src/index.ts`).
 
-The library is **PostgreSQL-only** and keeps SQL/result validation at prepare time by design — no runtime SQL parsing, no runtime result-schema validation, no ORM layer. Prepare, migrations, and runtime queries share an integrated PostgreSQL wire implementation. The package is ESM-only; the supported baseline is Node ≥ 24, Bun ≥ 1.4, or Deno ≥ 2.9.
+The library is **PostgreSQL-only** and keeps SQL/result validation at prepare time by design — no runtime SQL parsing, no runtime result-schema validation, no ORM layer. Prepare, migrations, and runtime queries share an integrated PostgreSQL wire implementation. The package is ESM-only; the supported runtimes are Node.js ≥ 24 and the latest stable Bun release.
 
 ## Repository layout
 
@@ -101,9 +101,9 @@ RLS policy DDL remains owned by migrations, `schema.sql`, or pgschema. `doctor` 
 
 ### Prerequisites
 
-- Node ≥ 24 for the published CLI and default runtime. Bun ≥ 1.4 is required
-  for the test suite (`bun test --timeout 120000`) and can run the package through npm tooling.
-  CI smoke-tests the integrated runtime through Node, Bun, and Deno.
+- Node.js ≥ 24 for the published CLI and default runtime. The latest stable
+  Bun release is required for the test suite (`bun test --timeout 120000`) and
+  can run the package through npm tooling. CI smoke-tests both runtimes.
 - A reachable PostgreSQL 16+
 - `DATABASE_URL` exported in your shell
 
@@ -116,7 +116,6 @@ bun run test:corpus     # production-query inference gate
 bun run test:runtime-boundary # build + production import allowlist
 bun run test:skills     # Agent Skills structure and metadata
 bun run test:node-package     # packed Node/Bun runtime + Node CLI smoke; requires DATABASE_URL
-bun run test:deno-package     # built Deno runtime smoke; requires DATABASE_URL
 ```
 
 The integration suite (`tests/prepare.integration.test.ts`) spins up an
