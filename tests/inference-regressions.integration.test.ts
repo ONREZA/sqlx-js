@@ -224,4 +224,43 @@ if (!available) {
       writeFileSync(path, manifest);
     }
   });
+
+  test("PostgreSQL 19 object identifiers retain their generated and runtime representations", async () => {
+    const version = await client.simpleQuery("SHOW server_version_num");
+    if (Number(new TextDecoder().decode(version.rows[0]![0]!)) < 190000) return;
+
+    const query = "SELECT $1::oid8 AS object_id, $2::oid8[] AS object_ids, $3::regdatabase AS db, $4::regdatabase[] AS databases";
+    const path = join(root, "queries.ts");
+    const source = readFileSync(path, "utf8");
+    try {
+      writeFileSync(path, `import { defineQuery } from "@onreza/sqlx-js"; export const query = defineQuery.one(${JSON.stringify(query)});`);
+      for (const mode of [[], ["--check"], ["--offline"], ["--verify"]]) {
+        const result = prepare([...mode, "--strict-inference"]);
+        expect(result.status, result.stderr).toBe(0);
+      }
+      const cached = entry(query);
+      expect(cached.validation).toBe("planned");
+      expect(cached.paramTsTypes).toEqual([
+        "bigint", 'import("@onreza/sqlx-js").PgArrayParameter<bigint, boolean>',
+        "string", 'import("@onreza/sqlx-js").PgArrayParameter<string, boolean>',
+      ]);
+      expect(cached.columns.map((column) => column.tsType)).toEqual([
+        "bigint", "(bigint | null)[]", "string", "(string | null)[]",
+      ]);
+
+      const descriptors: RuntimeQueryDescriptors = JSON.parse(readFileSync(join(root, ".sqlx-js/runtime-descriptors.json"), "utf8"));
+      const runtime = createSqlClient(databaseUrl, { temporalApi: Temporal, queryDescriptors: descriptors });
+      const max = 18_446_744_073_709_551_615n;
+      try {
+        const sql = runtime.sql;
+        expect(await sql(query, max, sql.array([0n, null, max]), "template1", sql.array([null, "template1"]))).toEqual([
+          { object_id: max, object_ids: [0n, null, max], db: "template1", databases: [null, "template1"] },
+        ]);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      writeFileSync(path, source);
+    }
+  });
 }

@@ -13,11 +13,9 @@ if (!configPath) throw new Error("PostgreSQL auth/TLS client requires a config p
 
 const config = JSON.parse(readFileSync(configPath, "utf8"));
 const cases = config.cases;
-const runtime = globalThis.Deno
-  ? `deno-${globalThis.Deno.version.deno}`
-  : process.versions.bun
-    ? `bun-${process.versions.bun}`
-    : `node-${process.versions.node}`;
+const runtime = process.versions.bun
+  ? `bun-${process.versions.bun}`
+  : `node-${process.versions.node}`;
 
 async function connectionState(client) {
   for (let attempt = 0; attempt < 20; attempt++) {

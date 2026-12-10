@@ -25,6 +25,11 @@ export type LocalClientExport = {
   };
 };
 
+export type LocalClientScan = {
+  exports: Map<string, Map<string, LocalClientExport>>;
+  dependencies?: Set<string>;
+};
+
 export function unwrapExpression(value: Ts.Expression): Ts.Expression {
   let current = value;
   while (
@@ -116,8 +121,8 @@ function scriptKind(path: string): Ts.ScriptKind {
   }
 }
 
-function localModulePath(importer: string, root: string, specifier: string): string | undefined {
-  if (!specifier.startsWith(".")) return undefined;
+function localModuleCandidates(importer: string, root: string, specifier: string): string[] {
+  if (!specifier.startsWith(".")) return [];
   const resolved = resolve(dirname(importer), specifier);
   const rel = relative(root, resolved);
   if (
@@ -125,13 +130,13 @@ function localModulePath(importer: string, root: string, specifier: string): str
     || rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)
     || isAbsolute(rel)
   ) {
-    return undefined;
+    return [];
   }
   const extension = extname(resolved).toLowerCase();
   const base = [".js", ".mjs", ".cjs"].includes(extension)
     ? resolved.slice(0, -extension.length)
     : resolved;
-  const candidates = extension === ".js"
+  return extension === ".js"
     ? [`${base}.ts`, `${base}.tsx`]
     : extension === ".mjs"
       ? [`${base}.mts`]
@@ -156,7 +161,6 @@ function localModulePath(importer: string, root: string, specifier: string): str
             resolve(resolved, "index.mts"),
             resolve(resolved, "index.cts"),
           ];
-  return candidates.find(existsSync);
 }
 
 export function resolveLocalClientExports(
@@ -164,10 +168,25 @@ export function resolveLocalClientExports(
   root: string,
   specifier: string,
   sqlxModules: readonly string[],
-  cache?: Map<string, Map<string, LocalClientExport>>,
+  scan?: LocalClientScan,
 ): Map<string, LocalClientExport> {
-  const path = localModulePath(importer, root, specifier);
+  const candidates = localModuleCandidates(importer, root, specifier);
+  const index = candidates.findIndex(existsSync);
+  const path = candidates[index];
   if (!path) return new Map();
+  const exports = readLocalClientExports(path, root, sqlxModules, scan?.exports);
+  if (exports.size > 0 && scan?.dependencies) {
+    for (const candidate of candidates.slice(0, index + 1)) scan.dependencies.add(candidate);
+  }
+  return exports;
+}
+
+function readLocalClientExports(
+  path: string,
+  root: string,
+  sqlxModules: readonly string[],
+  cache: LocalClientScan["exports"] | undefined,
+): Map<string, LocalClientExport> {
   const cached = cache?.get(path);
   if (cached) return cached;
   const source = ts.createSourceFile(

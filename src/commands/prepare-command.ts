@@ -122,7 +122,7 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
     }
     let sites: QueryCallSite[];
     try {
-      sites = scanProject(opts.root, userCfg.scan, userCfg.profiles ?? {});
+      sites = await scanProject(opts.root, userCfg.scan, userCfg.profiles ?? {});
     } catch (error) {
       throw fatal("scan", error);
     }
@@ -536,7 +536,7 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
         throw fatal("cache", error, session.target);
       }
       try {
-        focused = selectFocusedPrepareInput(
+        focused = await selectFocusedPrepareInput(
           opts.root,
           session.userCfg,
           opts.cacheDir,

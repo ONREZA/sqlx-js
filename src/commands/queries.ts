@@ -63,7 +63,7 @@ export async function loadQuerySources(root: string): Promise<{
   try {
     return {
       config,
-      sites: scanProject(root, config.scan, config.profiles ?? {}),
+      sites: await scanProject(root, config.scan, config.profiles ?? {}),
     };
   } catch (error) {
     throw queriesError("scan", error);

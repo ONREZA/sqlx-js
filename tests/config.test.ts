@@ -3,7 +3,6 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  assertSupportedRuntime,
   defineDatabaseProfiles,
   loadConfig,
   loadRootEnv,
@@ -499,8 +498,18 @@ test("loadConfig rejects empty pgschema file and command paths", async () => {
   await expect(loadConfig(emptyFile)).rejects.toThrow(/schema\.file must be a non-empty string/);
 });
 
-test("current development runtime satisfies the supported baseline", () => {
-  expect(() => assertSupportedRuntime()).not.toThrow();
+test("doctor reports the installed Bun version and the Bun support policy", async () => {
+  const dir = root();
+  const checks = await inspectDoctor({
+    root: dir,
+    databaseUrl: "",
+    cacheDir: join(dir, ".sqlx-js"),
+    dtsPath: join(dir, "sqlx-js-env.d.ts"),
+  });
+  expect(checks.find((check) => check.name === "runtime")).toMatchObject({
+    status: "ok",
+    message: `Bun ${Bun.version} detected. sqlx-js supports the latest stable Bun release.`,
+  });
 });
 
 test("doctor follows tsconfig project references when checking generated declarations", async () => {

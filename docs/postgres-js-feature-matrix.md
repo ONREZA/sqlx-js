@@ -21,8 +21,7 @@ Status values are intentionally explicit:
 | ESM package | Yes | Yes | The only module format. |
 | CommonJS package | No | No, permanent non-goal | Consumers must support ESM. |
 | Node.js runtime | Yes | Yes | Node.js 24 or newer. |
-| Bun runtime | Yes | Yes | Bun 1.4 or newer. |
-| Deno runtime | Yes | Yes | Deno 2.9 or newer; covered by a built-package database smoke test. |
+| Bun runtime | Yes | Yes | The latest stable Bun release. |
 | Cloudflare Workers | Yes | No | Requires a separate socket/TLS adapter; the current driver uses Node-compatible sockets. |
 | PostgreSQL version floor | Partial | Yes | sqlx-js deliberately requires PostgreSQL 16 or newer. |
 | URL and environment connection settings | Yes | Partial | One shared resolver covers the documented URL and `PG*` settings, `hostaddr`, and password files across CLI/runtime consumers; full libpq option parity is not a goal. |
@@ -120,7 +119,7 @@ Status values are intentionally explicit:
 Postgres.js remains only as a development benchmark reference. The integrated
 driver remains the supported runtime only while:
 
-1. Node, Bun, and Deno built-package database smokes pass;
+1. Node.js and Bun packed-package database smokes pass;
 2. cancellation, connection loss, reconnect, pool queueing, transaction
    serialization, startup interruption, and bounded close fault tests pass;
 3. idle eviction and maximum connection lifetime pass live backend-retirement
@@ -132,7 +131,7 @@ driver remains the supported runtime only while:
    either `No` or `No, permanent non-goal`.
 
 `bun run benchmark:postgres` compares both the managed and raw integrated
-clients with the pinned Postgres.js 4.2.0 development reference. The comparison
+clients with the pinned Postgres.js development dependency. The comparison
 runs with query deadlines disabled and uses the Postgres.js `BigInt` codec for
 `int8` results. It disables named prepared statements for both clients,
 uses `max_pipeline: 1` as the strict serial

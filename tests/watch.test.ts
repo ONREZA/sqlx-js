@@ -14,7 +14,7 @@ import {
 import { PrepareFatalError, type PrepareIncrementalInput, type PrepareResult, type PrepareSession } from "../src/commands/prepare";
 import { profileFingerprint } from "../src/cache";
 import { formatDatabaseTarget } from "../src/pg/target-summary";
-import { scanFile } from "../src/scan/scanner";
+import { scanFile, type ScanSourceFile } from "../src/scan/scanner";
 
 const target = {
   database: "watch",
@@ -77,8 +77,8 @@ test("prepareWatchedOnce reuses its session when config is unchanged", async () 
 
   const deps = {
     loadConfig: async () => ({}),
-    scanProject: () => [],
-    findSourceFiles: () => [],
+    scanProject: async () => [],
+    findSourceFiles: async () => [],
     openSession: async () => {
       opened.push("s1");
       return session("s1", closed);
@@ -107,8 +107,8 @@ test("prepareWatchedOnce resets the session when config changes", async () => {
 
   const deps = {
     loadConfig: async () => ({ scan: { include: ["new.ts"] } }),
-    scanProject: () => [],
-    findSourceFiles: () => [],
+    scanProject: async () => [],
+    findSourceFiles: async () => [],
     openSession: async () => {
       opened.push("new");
       return session("new", closed);
@@ -159,9 +159,9 @@ test("watch reuses unchanged fingerprints and scans only the changed source", as
     const deps = {
       loadConfig: async () => ({}),
       openSession: async () => session("watch", closed),
-      scanProject: () => [oldA, stableB],
-      scanFile: (path: string) => path.endsWith("a.ts") ? [newA] : [stableB],
-      findSourceFiles: () => [join(root, "a.ts"), join(root, "b.ts")],
+      scanProject: async () => [oldA, stableB],
+      scanFile: async ({ path }: ScanSourceFile) => path.endsWith("a.ts") ? [newA] : [stableB],
+      findSourceFiles: async () => [join(root, "a.ts"), join(root, "b.ts")].map((path) => ({ path })),
       prepareOnce: async (...args: unknown[]) => {
         inputs.push(args[5] as PrepareIncrementalInput);
         return result(2);
@@ -201,9 +201,9 @@ test("watch preserves rescanned sites and dirty fingerprints after a fatal prepa
     const deps = {
       loadConfig: async () => ({}),
       openSession: async () => session("watch", []),
-      scanProject: () => [oldA, stableB],
-      scanFile: (path: string) => path.endsWith("a.ts") ? [newA] : [stableB],
-      findSourceFiles: () => [join(root, "a.ts"), join(root, "b.ts")],
+      scanProject: async () => [oldA, stableB],
+      scanFile: async ({ path }: ScanSourceFile) => path.endsWith("a.ts") ? [newA] : [stableB],
+      findSourceFiles: async () => [join(root, "a.ts"), join(root, "b.ts")].map((path) => ({ path })),
       prepareOnce: async (...args: unknown[]) => {
         inputs.push(args[5] as PrepareIncrementalInput);
         prepares++;
@@ -256,15 +256,15 @@ test("watch fully rescans consumers when a local client binding changes", async 
     const deps = {
       loadConfig: async () => ({}),
       openSession: async () => session("watch", []),
-      scanProject: () => {
+      scanProject: async () => {
         projectScans++;
         return projectScans === 1 ? [descriptorSite] : [adaptiveSite];
       },
-      scanFile: () => {
+      scanFile: async () => {
         fileScans++;
         return [];
       },
-      findSourceFiles: () => [join(root, "a.ts"), join(root, "db.ts")],
+      findSourceFiles: async () => [join(root, "a.ts"), join(root, "db.ts")].map((path) => ({ path })),
       prepareOnce: async () => result(),
     };
 
@@ -279,48 +279,63 @@ test("watch fully rescans consumers when a local client binding changes", async 
   }
 });
 
-test("watch fully rescans consumers when a local client binding is removed", async () => {
+test.each([
+  ["db.ts", "db.ts"],
+  ["db.tsx", "db.ts"],
+])("watch follows an excluded client module when %s is superseded by %s", async (initialModule, changedModule) => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-client-remove-"));
   const state: WatchState = { session: null };
-  const descriptorSite = {
-    file: "a.ts",
-    line: 1,
-    column: 1,
-    query: "SELECT $1",
-    paramCount: 1,
-    kind: "inline" as const,
-    execution: "descriptor" as const,
-  };
-  let projectScans = 0;
-  let fileScans = 0;
   writeFileSync(join(root, "a.ts"), "export {};\n");
   writeFileSync(
-    join(root, "db.ts"),
-    'import { createSqlClient } from "@onreza/sqlx-js";\nexport const db = createSqlClient();\n',
+    join(root, initialModule),
+    'import { createSqlClient } from "@onreza/sqlx-js";\n'
+    + 'export const db = createSqlClient(undefined, { execution: "adaptive" });\n',
   );
   try {
+    const config = { scan: { include: ["a.ts"] } };
     const deps = {
-      loadConfig: async () => ({}),
-      openSession: async () => session("watch", []),
-      scanProject: () => {
-        projectScans++;
-        return projectScans === 1 ? [descriptorSite] : [];
-      },
-      scanFile: () => {
-        fileScans++;
-        return [];
-      },
-      findSourceFiles: () => [join(root, "a.ts"), join(root, "db.ts")],
+      loadConfig: async () => config,
+      openSession: async () => ({ ...session("watch", []), userCfg: config }),
       prepareOnce: async () => result(),
     };
 
     await prepareWatchedOnce({ ...opts(), root }, state, () => {}, () => {}, deps);
-    writeFileSync(join(root, "db.ts"), "export const db = {};\n");
-    await prepareWatchedOnce({ ...opts(), root }, state, () => {}, () => {}, deps, ["db.ts"]);
+    writeFileSync(join(root, "a.ts"), 'import { db } from "./db.js";\nawait db.sql("SELECT 1");\n');
+    await prepareWatchedOnce({ ...opts(), root }, state, () => {}, () => {}, deps, ["a.ts"]);
+    expect(state.sitesByFile?.get("a.ts")?.[0]?.query).toBe("SELECT 1");
 
-    expect(projectScans).toBe(2);
-    expect(fileScans).toBe(0);
+    writeFileSync(join(root, changedModule), "export const db = {};\n");
+    await prepareWatchedOnce({ ...opts(), root }, state, () => {}, () => {}, deps, [changedModule]);
+
     expect(state.sitesByFile?.has("a.ts")).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watch retries a failed full scan on the next change", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-retry-full-"));
+  const state: WatchState = { session: null };
+  const deps = {
+    loadConfig: async () => ({}),
+    openSession: async () => session("watch", []),
+    prepareOnce: async () => result(),
+  };
+  const prepare = (files: string[]) => prepareWatchedOnce({ ...opts(), root }, state, () => {}, () => {}, deps, files);
+  try {
+    writeFileSync(join(root, "consumer.ts"), 'import { db } from "./db.js";\nawait db.sql("SELECT 1");\n');
+    writeFileSync(join(root, "db.ts"), 'import { createSqlClient } from "@onreza/sqlx-js";\nexport const db = createSqlClient();\n');
+    writeFileSync(join(root, "other.ts"), "export {};\n");
+    await prepare([]);
+    expect(state.sitesByFile?.get("consumer.ts")?.[0]?.query).toBe("SELECT 1");
+
+    writeFileSync(join(root, "db.ts"), "export const db = {};\n");
+    writeFileSync(join(root, "other.ts"), "const broken = ;\n");
+    await expect(prepare(["db.ts"])).rejects.toThrow("other.ts");
+
+    writeFileSync(join(root, "other.ts"), "export {};\n");
+    await prepare(["other.ts"]);
+    expect(state.sitesByFile?.has("consumer.ts")).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -354,15 +369,15 @@ test("watch fully rescans when a deleted client module also owned query sites", 
     const deps = {
       loadConfig: async () => ({}),
       openSession: async () => session("watch", []),
-      scanProject: () => {
+      scanProject: async () => {
         projectScans++;
         return projectScans === 1 ? [consumerSite, clientSite] : [consumerSite];
       },
-      scanFile: () => {
+      scanFile: async () => {
         fileScans++;
         return [];
       },
-      findSourceFiles: () => [join(root, "a.ts")],
+      findSourceFiles: async () => [join(root, "a.ts")].map((path) => ({ path })),
       prepareOnce: async () => result(),
     };
 
@@ -391,9 +406,9 @@ test("watch prunes deleted sources even when the filesystem reports only a diffe
     const deps = {
       loadConfig: async () => ({}),
       openSession: async () => session("watch", []),
-      scanProject: () => [oldA, stableB],
-      scanFile: () => [newC],
-      findSourceFiles: () => [join(root, "b.ts"), join(root, "c.ts")],
+      scanProject: async () => [oldA, stableB],
+      scanFile: async () => [newC],
+      findSourceFiles: async () => [join(root, "b.ts"), join(root, "c.ts")].map((path) => ({ path })),
       prepareOnce: async (...args: unknown[]) => {
         latest = args[5] as PrepareIncrementalInput;
         return result(2);
@@ -428,12 +443,12 @@ test("watch resolves SQL file events to normalized root-relative paths", async (
     const deps = {
       loadConfig: async () => ({}),
       openSession: async () => session("watch", []),
-      scanProject: () => [oldSite],
-      scanFile: () => {
+      scanProject: async () => [oldSite],
+      scanFile: async () => {
         scans++;
         return [newSite];
       },
-      findSourceFiles: () => [join(root, "a.ts")],
+      findSourceFiles: async () => [join(root, "a.ts")].map((path) => ({ path })),
       prepareOnce: async () => result(),
     };
 
@@ -461,7 +476,7 @@ test("watch reacts to source, SQL, config, and tsconfig graph changes", () => {
   expect(shouldWatchFile("src/sql-files.generated.ts", ["src/sql-files.generated.ts"])).toBe(false);
 });
 
-test("watch JSONL retains locations from direct scanner failures", () => {
+test("watch JSONL retains locations from direct scanner failures", async () => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-scan-error-"));
   const file = join(root, "queries.ts");
   try {
@@ -470,7 +485,7 @@ test("watch JSONL retains locations from direct scanner failures", () => {
       + 'const q=defineQuery("repro.q", `SELECT ${fragment}`);\n');
     let failure: unknown;
     try {
-      scanFile(file, root);
+      await scanFile({ path: file }, root);
     } catch (error) {
       failure = error;
     }

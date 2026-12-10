@@ -18,7 +18,7 @@
 ## Minimal evidence
 
 - sqlx-js version or commit;
-- Node/Bun/Deno and TypeScript versions;
+- Node.js or Bun and TypeScript versions;
 - PostgreSQL major version and proxy mode;
 - exact command or API call;
 - config subset with secrets removed;

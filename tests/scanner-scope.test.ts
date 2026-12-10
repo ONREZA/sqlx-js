@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanFile } from "../src/scan/scanner";
 
-function scan(body: string, profiles: string[] = [], contextual: string[] = [], files: Record<string, string> = {}) {
+async function scan(body: string, profiles: string[] = [], contextual: string[] = [], files: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), "sqlx-scope-"));
   const path = join(root, "queries.ts");
   for (const [name, contents] of Object.entries(files)) writeFileSync(join(root, name), contents);
@@ -14,7 +14,7 @@ function scan(body: string, profiles: string[] = [], contextual: string[] = [], 
     + body,
   );
   try {
-    return scanFile(path, root, undefined, profiles, contextual);
+    return await scanFile({ path }, root, undefined, profiles, contextual);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -36,8 +36,8 @@ const shadows = [
   'try {} catch ({ defineQuery }) { defineQuery("SELECT hidden"); }',
 ];
 
-test.each(shadows)("lexical binding shadows do not become SQL queries: %s", (body) => {
-  expect(scan(body + '\ndefineQuery("SELECT visible");').map(({ query }) => query))
+test.each(shadows)("lexical binding shadows do not become SQL queries: %s", async (body) => {
+  expect((await scan(body + '\ndefineQuery("SELECT visible");')).map(({ query }) => query))
     .toEqual(["SELECT visible"]);
 });
 
@@ -46,12 +46,12 @@ test.each([
   'function run() { owned("SELECT visible"); } const owned = sql.with({});',
   'switch (1) { case 1: const db = createSqlClient({}, { execution: "adaptive" }); db.sql("SELECT visible"); }',
   'switch (1) { case 1: const owned = sql.with({}); owned("SELECT visible"); }',
-])("late and case-local query ownership resolves statically: %s", (body) => {
-  expect(scan(body)).toMatchObject([{ query: "SELECT visible", execution: "adaptive" }]);
+])("late and case-local query ownership resolves statically: %s", async (body) => {
+  expect(await scan(body)).toMatchObject([{ query: "SELECT visible", execution: "adaptive" }]);
 });
 
-test("late clients retain profiles through sql.with and transaction savepoints", () => {
-  const sites = scan(`
+test("late clients retain profiles through sql.with and transaction savepoints", async () => {
+  const sites = await scan(`
     function run() { db.sql.transaction(async tx => {
       function ownedRun() { owned("SELECT one"); }
       const owned = tx.with({});
@@ -63,61 +63,61 @@ test("late clients retain profiles through sql.with and transaction savepoints",
     { query: "SELECT one", profiles: ["api"], execution: "adaptive" },
     { query: "SELECT two", profiles: ["api"], execution: "adaptive", cardinality: "one" },
   ]);
-  expect(() => scan(`
+  await expect(scan(`
     function run() { owned("SELECT root"); }
     const owned = db.sql.with({});
     const db = createSqlClient({}, { execution: "adaptive", profile: profiles.api });
-  `, ["api"], ["api"])).toThrow(/requires transaction settings/);
+  `, ["api"], ["api"])).rejects.toThrow(/requires transaction settings/);
 });
 
 test.each([
   ['sql.transaction(async (tx, defineQuery = q => q) => { defineQuery("SELECT hidden"); tx("SELECT visible"); });', ["SELECT visible"]],
   ['sql.transaction(async function defineQuery(tx) { if (false) defineQuery("SELECT hidden"); tx("SELECT visible"); });', ["SELECT visible"]],
   ['sql.transaction(async tx => { const f = () => tx("SELECT closure"); { const tx = q => q; tx("SELECT hidden"); } tx("SELECT visible"); });', ["SELECT closure", "SELECT visible"]],
-])("transaction callback retains ordinary function shadows: %s", (body, queries) => {
-  expect(scan(body as string).map(({ query }) => query)).toEqual(queries);
+])("transaction callback retains ordinary function shadows: %s", async (body, queries) => {
+  expect((await scan(body as string)).map(({ query }) => query)).toEqual(queries);
 });
 
-test("transaction callback defaults and option expressions are scanned", () => {
-  expect(scan(`
+test("transaction callback defaults and option expressions are scanned", async () => {
+  expect((await scan(`
     sql.transaction({ settings: { key: sql("SELECT options") } },
       async (tx = sql("SELECT defaults")) => { tx("SELECT body"); });
-  `).map(({ query }) => query)).toEqual(["SELECT options", "SELECT defaults", "SELECT body"]);
+  `)).map(({ query }) => query)).toEqual(["SELECT options", "SELECT defaults", "SELECT body"]);
 });
 
 test.each([
   'function run() { db.sql("SELECT visible"); } let db = createSqlClient({}, { execution: "adaptive" });',
   'function run() { owned("SELECT visible"); } let owned = sql.with({});',
-])("late mutable ownership still fails prepare: %s", (body) => {
-  expect(() => scan(body)).toThrow(/must use const/);
+])("late mutable ownership still fails prepare: %s", async (body) => {
+  await expect(scan(body)).rejects.toThrow(/must use const/);
 });
 
-test("ordinary function defaults resolve outside body var scope", () => {
-  expect(scan('function run(arg = sql("SELECT defaults")) { if (true) { var sql = q => q; } sql("SELECT hidden"); }')
+test("ordinary function defaults resolve outside body var scope", async () => {
+  expect((await scan('function run(arg = sql("SELECT defaults")) { if (true) { var sql = q => q; } sql("SELECT hidden"); }'))
     .map(({ query }) => query)).toEqual(["SELECT defaults"]);
 });
 
-test("static blocks own var bindings without shadowing the surrounding class", () => {
-  expect(scan(`class Example {
+test("static blocks own var bindings without shadowing the surrounding class", async () => {
+  expect((await scan(`class Example {
     static { var sql = q => q; sql("SELECT hidden"); }
     static run() { sql("SELECT visible"); }
-  }`).map(({ query }) => query)).toEqual(["SELECT visible"]);
+  }`)).map(({ query }) => query)).toEqual(["SELECT visible"]);
 });
 
-test("factory wrappers preserve literal-only definition and namespace recognition", () => {
-  expect(scan(`
+test("factory wrappers preserve literal-only definition and namespace recognition", async () => {
+  expect((await scan(`
     (defineQuery)("SELECT one");
     (database.defineQuery as typeof defineQuery).one("SELECT two");
     (database).defineQuery("SELECT three");
-  `).map(({ query }) => query)).toEqual(["SELECT one", "SELECT two", "SELECT three"]);
-  expect(scan('(defineQuery.for("api")).optional("SELECT four");', ["api"]))
+  `)).map(({ query }) => query)).toEqual(["SELECT one", "SELECT two", "SELECT three"]);
+  expect(await scan('(defineQuery.for("api")).optional("SELECT four");', ["api"]))
     .toMatchObject([{ query: "SELECT four", profiles: ["api"], cardinality: "optional" }]);
-  expect(() => scan('(defineQuery)(`SELECT ${value}`);')).toThrow(/template interpolation/);
+  await expect(scan('(defineQuery)(`SELECT ${value}`);')).rejects.toThrow(/template interpolation/);
 });
 
 
-test("local-hop imported clients yield to late local clients with their own profile", () => {
-  const sites = scan(`
+test("local-hop imported clients yield to late local clients with their own profile", async () => {
+  const sites = await scan(`
     import { db } from "./client";
     function outerRun() { db.sql("SELECT outer"); }
     {
@@ -138,75 +138,75 @@ test("local-hop imported clients yield to late local clients with their own prof
   ]);
 });
 
-test("cyclic constant ownership remains unrecognized without recursion", () => {
-  expect(scan(`
+test("cyclic constant ownership remains unrecognized without recursion", async () => {
+  expect((await scan(`
     const first = second.with({});
     const second = first.with({});
     first("SELECT hidden");
     sql("SELECT visible");
-  `).map(({ query }) => query)).toEqual(["SELECT visible"]);
+  `)).map(({ query }) => query)).toEqual(["SELECT visible"]);
 });
 
 test.each([
   'let unused = createSqlClient({}, { execution: "adaptive" });',
   'let unused = sql.with({});',
   'if (true) { var unused = createSqlClient({}, { execution: "adaptive" }); }',
-])("unused mutable ownership still fails prepare: %s", (body) => {
-  expect(() => scan(body)).toThrow(/must use const/);
+])("unused mutable ownership still fails prepare: %s", async (body) => {
+  await expect(scan(body)).rejects.toThrow(/must use const/);
 });
 
 test.each([
   ['const unused = createSqlClient({}, { profile: profiles.unknown });', /unknown profile/],
   ['const unused = createSqlClient({}, { profile: dynamic });', /profile must be/],
-])("unused client profile still validates: %s", (body, message) => {
-  expect(() => scan(body as string)).toThrow(message as RegExp);
+])("unused client profile still validates: %s", async (body, message) => {
+  await expect(scan(body as string)).rejects.toThrow(message as RegExp);
 });
 
-test("nested var initializer resolves in its own lexical scope", () => {
-  expect(scan(`function run() {
+test("nested var initializer resolves in its own lexical scope", async () => {
+  expect((await scan(`function run() {
     { const createSqlClient = () => ({ sql: query => query });
       var db = createSqlClient(); }
     db.sql("SELECT hidden");
-  }`).map(({ query }) => query)).toEqual([]);
-  expect(() => scan(`function run() {
+  }`)).map(({ query }) => query)).toEqual([]);
+  await expect(scan(`function run() {
     function earlier() { db.sql("SELECT hidden"); }
     if (true) { var db = createSqlClient({}, { execution: "adaptive" }); }
-  }`)).toThrow(/must use const/);
+  }`)).rejects.toThrow(/must use const/);
 });
 
-test("a var redeclaration retains the transaction callback parameter", () => {
-  expect(scan('sql.transaction(async tx => { var tx; tx("SELECT visible"); });')
+test("a var redeclaration retains the transaction callback parameter", async () => {
+  expect((await scan('sql.transaction(async tx => { var tx; tx("SELECT visible"); });'))
     .map(({ query }) => query)).toEqual(["SELECT visible"]);
 });
 
-test("type declarations do not shadow value imports", () => {
-  expect(scan(`function run() {
+test("type declarations do not shadow value imports", async () => {
+  expect((await scan(`function run() {
     type sql = string;
     interface defineQuery { value: string; }
     sql("SELECT first");
     defineQuery("SELECT second");
-  }`).map(({ query }) => query)).toEqual(["SELECT first", "SELECT second"]);
+  }`)).map(({ query }) => query)).toEqual(["SELECT first", "SELECT second"]);
 });
 
-test("class self bindings include extends expressions and static var remains local", () => {
-  expect(scan(`
+test("class self bindings include extends expressions and static var remains local", async () => {
+  expect((await scan(`
     { class defineQuery extends defineQuery.one("SELECT hidden") {} }
     class Example {
       static { const factory = () => sql("SELECT hidden"); var sql = q => q; }
       static run() { sql("SELECT visible"); }
     }
-  `).map(({ query }) => query)).toEqual(["SELECT visible"]);
+  `)).map(({ query }) => query)).toEqual(["SELECT visible"]);
 });
 
 test.each([
   "(database).createSqlClient",
   "(database as typeof database).createSqlClient",
   "((database).createSqlClient as typeof createSqlClient)",
-])("transparent namespace client factories retain static ownership: %s", (factory) => {
-  expect(scan(`const db = ${factory}({}, { execution: "adaptive", profile: profiles.api });
+])("transparent namespace client factories retain static ownership: %s", async (factory) => {
+  expect(await scan(`const db = ${factory}({}, { execution: "adaptive", profile: profiles.api });
     db.sql("SELECT visible");`, ["api"]))
     .toMatchObject([{ query: "SELECT visible", profiles: ["api"], execution: "adaptive" }]);
-  expect(scan('import { db } from "./client"; db.sql("SELECT imported");', ["api"], [], {
+  expect(await scan('import { db } from "./client"; db.sql("SELECT imported");', ["api"], [], {
     "client.ts": `import * as database from "@onreza/sqlx-js";
       export const db = ${factory}({}, { execution: "adaptive", profile: profiles.api });`,
   })).toMatchObject([{ query: "SELECT imported", profiles: ["api"], execution: "adaptive" }]);
@@ -216,8 +216,8 @@ test.each([
   ['import type { createSqlClient as makeClient } from "@onreza/sqlx-js";', "makeClient"],
   ['import { type createSqlClient as makeClient, sql } from "@onreza/sqlx-js";', "makeClient"],
   ['import type * as namespace from "@onreza/sqlx-js";', "namespace.createSqlClient"],
-])("type-only local factory imports do not invent client query ownership: %s", (imports, factory) => {
-  expect(scan('import { db } from "./client"; db.sql("SELECT hidden"); sql("SELECT visible");', [], [], {
+])("type-only local factory imports do not invent client query ownership: %s", async (imports, factory) => {
+  expect((await scan('import { db } from "./client"; db.sql("SELECT hidden"); sql("SELECT visible");', [], [], {
     "client.ts": imports + `\nexport const db = ${factory}({});`,
-  }).map(({ query }) => query)).toEqual(["SELECT visible"]);
+  })).map(({ query }) => query)).toEqual(["SELECT visible"]);
 });

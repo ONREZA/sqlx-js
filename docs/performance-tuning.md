@@ -99,7 +99,7 @@ explicit delivery contract:
 
 1. `.sqlx-js/runtime-descriptors.json` is generated from the canonical per-query
    cache and its imported value is passed once to `createSqlClient(...)`. Node,
-   Bun, Deno, bundlers, serverless packages, and monorepos can carry it without
+   Bun, bundlers, serverless packages, and monorepos can carry it without
    runtime filesystem discovery. JSON also
    stays outside TypeScript lint and source transforms.
 2. Load `.sqlx-js/` implicitly from the current working directory. This keeps
@@ -162,7 +162,7 @@ risk/return balance:
 - omitting `RowDescription` before the one-round-trip prepared path is proven;
 - object or promise pooling, a custom timer wheel, or generated functions via
   `new Function`;
-- separate Node, Bun, and Deno driver implementations;
+- separate Node.js and Bun driver implementations;
 - a managed `fast` option that disables timeout, cancellation, poisoning, or
   shutdown guarantees;
 - automatic replay after a dispatched connection loss.

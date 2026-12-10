@@ -317,8 +317,8 @@ FROM dependencies
 ORDER BY kind, schema_name, object_name, source_schema, source_relation, source_column
 `;
 
-export function inspectJsonSourceUsages(root: string, config: SqlxJsConfig): JsonAuditSourceUsage[] {
-  return scanProject(root, config.scan, config.profiles)
+async function inspectJsonSourceUsages(root: string, config: SqlxJsConfig): Promise<JsonAuditSourceUsage[]> {
+  return (await scanProject(root, config.scan, config.profiles))
     .flatMap((site) => {
       const indicators = jsonSensitiveIndicators(site.query);
       return indicators.length === 0 ? [] : [{
@@ -444,7 +444,7 @@ export async function inspectJsonAudit(opts: JsonAuditOptions): Promise<JsonAudi
     await client.end().catch(() => {});
   }
 
-  const sourceUsages = inspectJsonSourceUsages(opts.root, opts.config);
+  const sourceUsages = await inspectJsonSourceUsages(opts.root, opts.config);
   const collisionRows = columns.reduce((total, column) => total + column.collisionRows, 0);
   const duplicateKeyRows = columns.reduce((total, column) => total + column.duplicateKeyRows, 0);
   const invalidNumberRows = columns.reduce((total, column) => total + column.invalidNumberRows, 0);

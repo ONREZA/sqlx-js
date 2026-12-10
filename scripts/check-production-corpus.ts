@@ -11,7 +11,9 @@ const entries = readdirSync(cacheDir)
   .filter((name) => /^[0-9a-f]{16}\.json$/.test(name))
   .map((name) => JSON.parse(readFileSync(join(cacheDir, name), "utf8")) as CacheEntry);
 const corpusFile = join(root, "v10_production_corpus.ts");
-const corpusSites = scanFile(corpusFile, root);
+const sourceFiles = await findSourceFiles(root);
+const corpus = sourceFiles.find(({ path }) => path === corpusFile) ?? { path: corpusFile };
+const corpusSites = await scanFile(corpus, root);
 const cachedQueries = new Set(entries.map((entry) => fingerprint(entry.query)));
 const missingCorpusArtifacts = corpusSites.filter((site) => !cachedQueries.has(fingerprint(site.query))).length;
 
@@ -26,7 +28,7 @@ for (const entry of entries) {
 }
 
 let unsafeCalls = 0;
-for (const file of findSourceFiles(root)) {
+for (const { path: file } of sourceFiles) {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, false, ts.ScriptKind.TSX);
   const aliases = new Set<string>();
   const namespaces = new Set<string>();

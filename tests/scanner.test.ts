@@ -19,7 +19,7 @@ function setup(files: Record<string, string>) {
   }
 }
 
-test("finds sql() calls when sql is imported from sqlx-js", () => {
+test("finds sql() calls when sql is imported from sqlx-js", async () => {
   setup({
     "a.ts": `
       import { sql } from "@onreza/sqlx-js";
@@ -27,75 +27,75 @@ test("finds sql() calls when sql is imported from sqlx-js", () => {
       await sql("SELECT 2");
     `,
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.length).toBe(2);
   expect(sites.map((s) => s.query).sort()).toEqual(["SELECT 1", "SELECT 2"]);
   expect(sites.find((s) => s.query === "SELECT 1")!.paramCount).toBe(1);
 });
 
-test("accepts one object argument for named parameters", () => {
+test("accepts one object argument for named parameters", async () => {
   setup({ "a.ts": `import { sql } from "@onreza/sqlx-js"; sql("SELECT $id", { id: 1 });` });
-  expect(scanProject(tmp)[0]).toMatchObject({ query: "SELECT $id", paramCount: 1 });
+  expect((await scanProject(tmp))[0]).toMatchObject({ query: "SELECT $id", paramCount: 1 });
 });
 
-test("counts positional parameters in reusable query definitions", () => {
+test("counts positional parameters in reusable query definitions", async () => {
   setup({
     "a.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
       export const byId = defineQuery.one("users.by-id", "SELECT id FROM users WHERE id = $1");
     `,
   });
-  expect(scanProject(tmp)[0]).toMatchObject({
+  expect((await scanProject(tmp))[0]).toMatchObject({
     queryName: "users.by-id",
     paramCount: 1,
     origin: "definition",
   });
 });
 
-test("rejects named parameters without one object argument", () => {
+test("rejects named parameters without one object argument", async () => {
   setup({ "a.ts": `import { sql } from "@onreza/sqlx-js"; sql("SELECT $id", 1, 2);` });
-  expect(() => scanProject(tmp)).toThrow(/exactly one parameter object/);
+  await expect(scanProject(tmp)).rejects.toThrow(/exactly one parameter object/);
 });
 
-test("rejects the JavaScript prototype setter as a named parameter", () => {
+test("rejects the JavaScript prototype setter as a named parameter", async () => {
   setup({ "a.ts": `import { sql } from "@onreza/sqlx-js"; sql("SELECT $__proto__", { ["__proto__"]: 1 });` });
-  expect(() => scanProject(tmp)).toThrow(/a\.ts:1:\d+.*named parameter "__proto__" is reserved/);
+  await expect(scanProject(tmp)).rejects.toThrow(/a\.ts:1:\d+.*named parameter "__proto__" is reserved/);
 });
 
-test("respects alias import", () => {
+test("respects alias import", async () => {
   setup({
     "a.ts": `
       import { sql as q } from "@onreza/sqlx-js";
       await q("SELECT x");
     `,
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites.length).toBe(1);
   expect(sites[0]!.query).toBe("SELECT x");
 });
 
-test("scan.modules recognizes an application database module", () => {
+test("scan.modules recognizes an application database module", async () => {
   setup({
     "a.ts": `
       import { sql } from "@app/database";
       await sql("SELECT app_query");
     `,
   });
-  const sites = scanProject(tmp, { modules: ["@onreza/sqlx-js", "@app/database"] });
+  const sites = await scanProject(tmp, { modules: ["@onreza/sqlx-js", "@app/database"] });
   expect(sites.map((site) => site.query)).toEqual(["SELECT app_query"]);
 });
 
-test("ignores sql() not imported from sqlx-js", () => {
+test("ignores sql() not imported from sqlx-js", async () => {
   setup({
     "a.ts": `
       import { sql } from "other-lib";
       await sql("SELECT 1");
     `,
   });
-  expect(scanProject(tmp).length).toBe(0);
+  expect((await scanProject(tmp)).length).toBe(0);
 });
 
-test("rejects dynamic-string first arg", () => {
+test("rejects dynamic-string first arg", async () => {
   setup({
     "a.ts": `
       import { sql } from "@onreza/sqlx-js";
@@ -103,17 +103,17 @@ test("rejects dynamic-string first arg", () => {
       await sql(q);
     `,
   });
-  expect(() => scanProject(tmp)).toThrow(/string literal/);
+  await expect(scanProject(tmp)).rejects.toThrow(/string literal/);
 });
 
-test("captures line and column of each sql() call site", () => {
+test("captures line and column of each sql() call site", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "await sql(\"SELECT 1\");\n" +
       "  await sql(\"SELECT 2\");\n",
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(2);
   expect(sites[0]!.line).toBe(2);
   expect(sites[0]!.column).toBe(11);
@@ -121,17 +121,17 @@ test("captures line and column of each sql() call site", () => {
   expect(sites[1]!.column).toBe(13);
 });
 
-test("dynamic-first-arg error includes file:line:column", () => {
+test("dynamic-first-arg error includes file:line:column", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "const q = \"SELECT 1\";\n" +
       "await sql(q);\n",
   });
-  expect(() => scanProject(tmp)).toThrow(/a\.ts:3:11/);
+  await expect(scanProject(tmp)).rejects.toThrow(/a\.ts:3:11/);
 });
 
-test("sql.file() resolves paths relative to the project root", () => {
+test("sql.file() resolves paths relative to the project root", async () => {
   setup({
     "src/a.ts": `
       import { sql } from "@onreza/sqlx-js";
@@ -139,7 +139,7 @@ test("sql.file() resolves paths relative to the project root", () => {
     `,
     "queries/get_user.sql": "SELECT id, name FROM users WHERE id = $1\n",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites).toHaveLength(1);
   const s = sites[0]!;
   expect(s.kind).toBe("file");
@@ -148,38 +148,38 @@ test("sql.file() resolves paths relative to the project root", () => {
   expect(s.paramCount).toBe(1);
 });
 
-test("sql.file() accepts one object for named parameters", () => {
+test("sql.file() accepts one object for named parameters", async () => {
   setup({
     "src/a.ts": 'import { sql } from "@onreza/sqlx-js"; sql.file("queries/user.sql", { id: 1 });',
     "queries/user.sql": "SELECT id FROM users WHERE id = $id\n",
   });
-  expect(scanProject(tmp)[0]).toMatchObject({
+  expect((await scanProject(tmp))[0]).toMatchObject({
     kind: "file",
     query: "SELECT id FROM users WHERE id = $id\n",
     paramCount: 1,
   });
 });
 
-test("sql.file() missing path throws with file:line:column", () => {
+test("sql.file() missing path throws with file:line:column", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "await sql.file(\"./does-not-exist.sql\");\n",
   });
-  expect(() => scanProject(tmp)).toThrow(/a\.ts:2:16.*does-not-exist\.sql/s);
+  await expect(scanProject(tmp)).rejects.toThrow(/a\.ts:2:16.*does-not-exist\.sql/s);
 });
 
-test("sql.file() requires string literal path", () => {
+test("sql.file() requires string literal path", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "const p = \"x.sql\";\n" +
       "await sql.file(p);\n",
   });
-  expect(() => scanProject(tmp)).toThrow(/string literal path/);
+  await expect(scanProject(tmp)).rejects.toThrow(/string literal path/);
 });
 
-test("aliased sql.file() works", () => {
+test("aliased sql.file() works", async () => {
   setup({
     "a.ts": `
       import { sql as q } from "@onreza/sqlx-js";
@@ -187,12 +187,12 @@ test("aliased sql.file() works", () => {
     `,
     "query.sql": "SELECT 1",
   });
-  const sites = scanProject(tmp);
+  const sites = await scanProject(tmp);
   expect(sites).toHaveLength(1);
   expect(sites[0]!.kind).toBe("file");
 });
 
-test("sql.one, sql.optional, and sql.execute are scanned as inline queries", () => {
+test("sql.one, sql.optional, and sql.execute are scanned as inline queries", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -200,7 +200,7 @@ test("sql.one, sql.optional, and sql.execute are scanned as inline queries", () 
       "await sql.optional(\"SELECT name FROM users WHERE email = $1\", \"x\");\n" +
       "await sql.execute(\"UPDATE users SET active = false WHERE id = $1\", 1);\n",
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(3);
   expect(sites[0]!.kind).toBe("inline");
   expect(sites[0]!.query).toBe("SELECT id FROM users WHERE id = $1");
@@ -210,7 +210,7 @@ test("sql.one, sql.optional, and sql.execute are scanned as inline queries", () 
   expect(sites[2]!.query).toBe("UPDATE users SET active = false WHERE id = $1");
 });
 
-test("sql.with options preserve inline, file, and transaction query classification", () => {
+test("sql.with options preserve inline, file, and transaction query classification", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -224,7 +224,7 @@ test("sql.with options preserve inline, file, and transaction query classificati
       "});\n",
     "q/by_id.sql": "SELECT id FROM users WHERE id = $1\n",
   });
-  expect(scanProject(tmp).map((site) => ({
+  expect((await scanProject(tmp)).map((site) => ({
     query: site.query,
     kind: site.kind,
     cardinality: site.cardinality,
@@ -236,17 +236,17 @@ test("sql.with options preserve inline, file, and transaction query classificati
   ]);
 });
 
-test("sql.with option bindings must remain immutable", () => {
+test("sql.with option bindings must remain immutable", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
       "let requestSql = sql.with({ timeoutMs: 100 });\n" +
       "await requestSql(\"SELECT 1\");\n",
   });
-  expect(() => scanProject(tmp)).toThrow(/sql\.with\(\) bindings must use const/);
+  await expect(scanProject(tmp)).rejects.toThrow(/sql\.with\(\) bindings must use const/);
 });
 
-test("defineQuery definitions are scanned with names and cardinality", () => {
+test("defineQuery definitions are scanned with names and cardinality", async () => {
   setup({
     "queries.ts": `
       import { defineQuery as query } from "@onreza/sqlx-js";
@@ -255,7 +255,7 @@ test("defineQuery definitions are scanned with names and cardinality", () => {
       export const updateUser = query.execute("UPDATE users SET active = false WHERE id = $id");
     `,
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(3);
   expect(sites[0]).toMatchObject({ cardinality: "many", query: "SELECT id FROM users" });
   expect(sites[1]).toMatchObject({
@@ -267,7 +267,7 @@ test("defineQuery definitions are scanned with names and cardinality", () => {
   expect(sites[2]).toMatchObject({ cardinality: "execute" });
 });
 
-test("defineQuery source options preserve parameter, validation, and result assertions", () => {
+test("defineQuery source options preserve parameter, validation, and result assertions", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -283,7 +283,7 @@ test("defineQuery source options preserve parameter, validation, and result asse
       export const positional = defineQuery("SELECT $1::text", { nullableParams: [1] });
     `,
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites[0]).toMatchObject({
     queryName: "billing.retire",
     nullableParams: [1, 2],
@@ -293,7 +293,7 @@ test("defineQuery source options preserve parameter, validation, and result asse
   expect(sites[1]).toMatchObject({ nullableParams: [1] });
 });
 
-test("defineQuery scans an auditable timestamp without time zone exception", () => {
+test("defineQuery scans an auditable timestamp without time zone exception", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -307,7 +307,7 @@ test("defineQuery scans an auditable timestamp without time zone exception", () 
       });
     `,
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites[0]).toMatchObject({
     queryName: "schedule.storeWallClock",
     timestampWithoutTimeZone: "allow",
@@ -316,7 +316,7 @@ test("defineQuery scans an auditable timestamp without time zone exception", () 
   expect(sites[1]).toMatchObject({ timestampWithoutTimeZone: "reject" });
 });
 
-test("defineQuery timestamp allow requires a name and literal reason", () => {
+test("defineQuery timestamp allow requires a name and literal reason", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -326,10 +326,10 @@ test("defineQuery timestamp allow requires a name and literal reason", () => {
       );
     `,
   });
-  expect(() => scanProject(tmp)).toThrow("temporal allow requires a named query");
+  await expect(scanProject(tmp)).rejects.toThrow("temporal allow requires a named query");
 });
 
-test("defineQuery.for assigns reusable queries to explicit profiles", () => {
+test("defineQuery.for assigns reusable queries to explicit profiles", async () => {
   setup({
     "a.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -339,26 +339,26 @@ test("defineQuery.for assigns reusable queries to explicit profiles", () => {
       );
     `,
   });
-  expect(scanProject(tmp, {}, ["api", "worker"])[0]).toMatchObject({
+  expect((await scanProject(tmp, {}, ["api", "worker"]))[0]).toMatchObject({
     queryName: "users.find",
     cardinality: "one",
     profiles: ["api", "worker"],
   });
 });
 
-test("profiled projects require defineQuery.for and configured profile names", () => {
+test("profiled projects require defineQuery.for and configured profile names", async () => {
   setup({
     "a.ts": `import { defineQuery } from "@onreza/sqlx-js"; defineQuery("SELECT 1");`,
   });
-  expect(() => scanProject(tmp, {}, ["api"])).toThrow(/query has no connection profile/);
+  await expect(scanProject(tmp, {}, ["api"])).rejects.toThrow(/query has no connection profile/);
 
   setup({
     "a.ts": `import { defineQuery } from "@onreza/sqlx-js"; defineQuery.for("missing").many("SELECT 1");`,
   });
-  expect(() => scanProject(tmp, {}, ["api"])).toThrow(/unknown profile "missing"/);
+  await expect(scanProject(tmp, {}, ["api"])).rejects.toThrow(/unknown profile "missing"/);
 });
 
-test("mapped query definitions keep their SQL inventory metadata", () => {
+test("mapped query definitions keep their SQL inventory metadata", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -368,7 +368,7 @@ test("mapped query definitions keep their SQL inventory metadata", () => {
       ).mapParams((payload: { id: string }, { json }) => ({ payload: json(payload) }));
     `,
   });
-  expect(scanProject(tmp)).toEqual([
+  expect(await scanProject(tmp)).toEqual([
     expect.objectContaining({
       cardinality: "execute",
       queryName: "events.insertBatch",
@@ -378,20 +378,20 @@ test("mapped query definitions keep their SQL inventory metadata", () => {
   ]);
 });
 
-test("namespace defineQuery and configured query modules are scanned", () => {
+test("namespace defineQuery and configured query modules are scanned", async () => {
   setup({
     "queries.ts": `
       import * as db from "@app/database";
       export const user = db.defineQuery.one("users.one", "SELECT id FROM users WHERE id = $id");
     `,
   });
-  expect(scanProject(tmp, { modules: ["@app/database"] })[0]).toMatchObject({
+  expect((await scanProject(tmp, { modules: ["@app/database"] }))[0]).toMatchObject({
     cardinality: "one",
     queryName: "users.one",
   });
 });
 
-test("defineQuery rejects dynamic SQL", () => {
+test("defineQuery rejects dynamic SQL", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -399,7 +399,7 @@ test("defineQuery rejects dynamic SQL", () => {
       export const query = defineQuery(text);
     `,
   });
-  expect(() => scanProject(tmp)).toThrow(/requires string literals/);
+  await expect(scanProject(tmp)).rejects.toThrow(/requires string literals/);
 });
 
 const definitionFactories = [
@@ -435,7 +435,7 @@ for (const [factory, cardinality, profiled] of definitionFactories) {
     '<string>`SELECT ${fragment}`',
   ].flatMap((sql) => ["", ", {}"].map((options) => [sql, options] as const)))(
     `${factory} rejects interpolated named SQL %j with options %j at the SQL argument`,
-    (sql, options) => {
+    async (sql, options) => {
       setup({
         "queries.ts": imports
           + 'const fragment = "1";\n'
@@ -446,7 +446,7 @@ for (const [factory, cardinality, profiled] of definitionFactories) {
       });
       let error: unknown;
       try {
-        scanProject(tmp, {}, profiles);
+        await scanProject(tmp, {}, profiles);
       } catch (caught) {
         error = caught;
       }
@@ -456,7 +456,7 @@ for (const [factory, cardinality, profiled] of definitionFactories) {
     },
   );
 
-  test(`${factory} preserves literal SQL and options overloads`, () => {
+  test(`${factory} preserves literal SQL and options overloads`, async () => {
     setup({
       "queries.ts": imports
         + `${factory}(\`SELECT $1::text\`);\n`
@@ -464,7 +464,7 @@ for (const [factory, cardinality, profiled] of definitionFactories) {
         + `${factory}(\`SELECT $1::text\`, { nullableParams: [1] });\n`
         + `${factory}("repro.q", \`SELECT $1::text\`, { nullableParams: [1] });\n`,
     });
-    const sites = scanProject(tmp, {}, profiles);
+    const sites = await scanProject(tmp, {}, profiles);
     expect(sites).toHaveLength(4);
     expect(sites.map(({ query, queryName, nullableParams, cardinality: mode, profiles }) => ({
       query, queryName, nullableParams, cardinality: mode, profiles,
@@ -478,22 +478,22 @@ for (const [factory, cardinality, profiled] of definitionFactories) {
   });
 }
 
-test.each(["options", "getOptions()"])("defineQuery preserves diagnostics for ambiguous dynamic options %j", (options) => {
+test.each(["options", "getOptions()"])("defineQuery preserves diagnostics for ambiguous dynamic options %j", async (options) => {
   setup({
     "queries.ts": 'import { defineQuery } from "@onreza/sqlx-js";\n'
       + 'const options = {};\n'
       + `defineQuery("SELECT 1", ${options});\n`,
   });
-  expect(() => scanProject(tmp)).toThrow("queries.ts:3:25 — defineQuery() options must be an object literal");
+  await expect(scanProject(tmp)).rejects.toThrow("queries.ts:3:25 — defineQuery() options must be an object literal");
 });
 
-test.each(["fragment", '`query.${fragment}`'])("defineQuery locates the invalid name %j instead of valid SQL", (name) => {
+test.each(["fragment", '`query.${fragment}`'])("defineQuery locates the invalid name %j instead of valid SQL", async (name) => {
   setup({
     "queries.ts": 'import { defineQuery } from "@onreza/sqlx-js";\n'
       + 'const fragment = "query";\n'
       + `defineQuery(${name}, "SELECT 1");\n`,
   });
-  expect(() => scanProject(tmp)).toThrow("queries.ts:3:13 — defineQuery() name must be a string literal");
+  await expect(scanProject(tmp)).rejects.toThrow("queries.ts:3:13 — defineQuery() name must be a string literal");
 });
 
 test.each([
@@ -502,7 +502,7 @@ test.each([
   ['"   "', "profile names must not be empty"],
   ['"api"', "profile names must be unique"],
   ['"missing"', 'references unknown profile "missing"'],
-])("defineQuery.for locates the invalid profile %j", (profile, message) => {
+])("defineQuery.for locates the invalid profile %j", async (profile, message) => {
   setup({
     "queries.ts": 'import { defineQuery } from "@onreza/sqlx-js";\n'
       + 'const fragment = "worker";\n'
@@ -510,20 +510,20 @@ test.each([
       + `  ${profile},\n`
       + ').one("SELECT 1");\n',
   });
-  expect(() => scanProject(tmp, {}, ["api"])).toThrow(`queries.ts:4:3 — defineQuery.for() ${message}`);
+  await expect(scanProject(tmp, {}, ["api"])).rejects.toThrow(`queries.ts:4:3 — defineQuery.for() ${message}`);
 });
 
-test("defineQuery rejects an empty observability name", () => {
+test("defineQuery rejects an empty observability name", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
       export const query = defineQuery("", "SELECT 1");
     `,
   });
-  expect(() => scanProject(tmp)).toThrow(/name must not be empty/);
+  await expect(scanProject(tmp)).rejects.toThrow(/name must not be empty/);
 });
 
-test("defineQuery result assertions must be static", () => {
+test("defineQuery result assertions must be static", async () => {
   setup({
     "queries.ts": `
       import { defineQuery } from "@onreza/sqlx-js";
@@ -531,7 +531,7 @@ test("defineQuery result assertions must be static", () => {
       export const query = defineQuery("SELECT capabilities", { resultAssertions: resultAssertions });
     `,
   });
-  expect(() => scanProject(tmp)).toThrow(/resultAssertions must be an object literal/);
+  await expect(scanProject(tmp)).rejects.toThrow(/resultAssertions must be an object literal/);
 
   setup({
     "queries.ts": `
@@ -541,10 +541,10 @@ test("defineQuery result assertions must be static", () => {
       });
     `,
   });
-  expect(() => scanProject(tmp)).toThrow(/must be \{ elements: "non-null" \}/);
+  await expect(scanProject(tmp)).rejects.toThrow(/must be \{ elements: "non-null" \}/);
 });
 
-test("sql.file one, optional, and execute are scanned as file queries", () => {
+test("sql.file one, optional, and execute are scanned as file queries", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -555,7 +555,7 @@ test("sql.file one, optional, and execute are scanned as file queries", () => {
     "q/by_email.sql": "SELECT id FROM users WHERE email = $1\n",
     "q/update.sql": "UPDATE users SET active = false WHERE id = $1\n",
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(3);
   expect(sites[0]!.kind).toBe("file");
   expect(sites[0]!.sqlFilePath).toBe("./q/by_id.sql");
@@ -565,7 +565,7 @@ test("sql.file one, optional, and execute are scanned as file queries", () => {
   expect(sites[2]!.sqlFilePath).toBe("./q/update.sql");
 });
 
-test("transaction tx.one / tx.optional / tx.file.one are scanned inside the callback", () => {
+test("transaction tx.one / tx.optional / tx.file.one are scanned inside the callback", async () => {
   setup({
     "a.ts":
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -578,7 +578,7 @@ test("transaction tx.one / tx.optional / tx.file.one are scanned inside the call
       "});\n",
     "q/by_id.sql": "SELECT id FROM users WHERE id = $1\n",
   });
-  const sites = scanProject(tmp).slice().sort((a, b) => a.line - b.line);
+  const sites = (await scanProject(tmp)).slice().sort((a, b) => a.line - b.line);
   expect(sites).toHaveLength(5);
   expect(sites[0]!.query).toBe("SELECT 1 AS one");
   expect(sites[1]!.query).toBe("SELECT id FROM users WHERE id = $1");
@@ -592,7 +592,7 @@ test("transaction tx.one / tx.optional / tx.file.one are scanned inside the call
   });
 });
 
-test("scanner classifies generated client descriptor coverage", () => {
+test("scanner classifies generated client descriptor coverage", async () => {
   setup({
     "a.ts": `
       import { createSqlClient } from "@onreza/sqlx-js";
@@ -604,13 +604,13 @@ test("scanner classifies generated client descriptor coverage", () => {
       await adaptive.sql("SELECT $1::text", "x");
     `,
   });
-  expect(scanProject(tmp).map((site) => site.execution)).toEqual([
+  expect((await scanProject(tmp)).map((site) => site.execution)).toEqual([
     "descriptor",
     "adaptive",
   ]);
 });
 
-test("scanner follows a generated client imported from the project database module", () => {
+test("scanner follows a generated client imported from the project database module", async () => {
   setup({
     "tsconfig.json": JSON.stringify({ include: ["src/**/*.ts"] }),
     "db.ts": `
@@ -627,7 +627,7 @@ test("scanner follows a generated client imported from the project database modu
     `,
   });
 
-  expect(scanProject(tmp).map((site) => ({
+  expect((await scanProject(tmp)).map((site) => ({
     query: site.query,
     cardinality: site.cardinality,
     execution: site.execution,
@@ -645,7 +645,7 @@ test("scanner follows a generated client imported from the project database modu
   ]);
 });
 
-test("scanner preserves profiles from an imported project database client", () => {
+test("scanner preserves profiles from an imported project database client", async () => {
   setup({
     "tsconfig.json": JSON.stringify({ include: ["src/**/*.ts"] }),
     "db.ts": `
@@ -671,13 +671,13 @@ test("scanner preserves profiles from an imported project database client", () =
     `,
   });
 
-  expect(scanProject(tmp, {}, {
+  expect((await scanProject(tmp, {}, {
     api: {
       name: "api",
       role: "app_api",
       transactionSettings: ["app.tenant_id"],
     },
-  })).toEqual([
+  }))).toEqual([
     expect.objectContaining({
       query: "SELECT $1::int4",
       cardinality: "one",
@@ -687,7 +687,7 @@ test("scanner preserves profiles from an imported project database client", () =
   ]);
 });
 
-test("scanner rejects a mutable imported project database client", () => {
+test("scanner rejects a mutable imported project database client", async () => {
   setup({
     "tsconfig.json": JSON.stringify({ include: ["src/**/*.ts"] }),
     "db.ts": `
@@ -701,10 +701,10 @@ test("scanner rejects a mutable imported project database client", () => {
     `,
   });
 
-  expect(() => scanProject(tmp)).toThrow(/db\.ts:4:18.*createSqlClient bindings must use const/);
+  await expect(scanProject(tmp)).rejects.toThrow(/db\.ts:4:18.*createSqlClient bindings must use const/);
 });
 
-test("scanner follows tsconfig project references in a monorepo", () => {
+test("scanner follows tsconfig project references in a monorepo", async () => {
   setup({
     "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "packages/a" }, { path: "packages/b" }] }),
     "packages/a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**/*.ts"] }),
@@ -715,10 +715,10 @@ test("scanner follows tsconfig project references in a monorepo", () => {
     "outside.ts": 'import { sql } from "@onreza/sqlx-js"; sql("SELECT outside");',
   });
 
-  expect(scanProject(tmp).map((site) => site.query).sort()).toEqual(["SELECT a", "SELECT b"]);
+  expect((await scanProject(tmp)).map((site) => site.query).sort()).toEqual(["SELECT a", "SELECT b"]);
 });
 
-test("scan.include and scan.exclude explicitly select project files", () => {
+test("scan.include and scan.exclude explicitly select project files", async () => {
   setup({
     "tsconfig.json": JSON.stringify({ include: ["src/**/*.ts"] }),
     "src/keep.ts": 'import { sql } from "@onreza/sqlx-js"; sql("SELECT keep");',
@@ -726,9 +726,9 @@ test("scan.include and scan.exclude explicitly select project files", () => {
     "scripts/extra.ts": 'import { sql } from "@onreza/sqlx-js"; sql("SELECT extra");',
   });
 
-  expect(scanProject(tmp, {
+  expect((await scanProject(tmp, {
     include: ["src/**/*.ts", "scripts/**/*.ts"],
     exclude: ["**/skip.ts"],
-  }).map((site) => site.query).sort()).toEqual(["SELECT extra", "SELECT keep"]);
-  expect(scanProject(tmp, { include: [] })).toEqual([]);
+  })).map((site) => site.query).sort()).toEqual(["SELECT extra", "SELECT keep"]);
+  expect(await scanProject(tmp, { include: [] })).toEqual([]);
 });

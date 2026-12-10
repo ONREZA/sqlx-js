@@ -283,7 +283,8 @@ them.
 
 `pgschema install` installs the exact version and platform checksum recorded in
 the project-owned `pgschema.lock.json`. When the lock is absent, the command
-resolves the latest stable version in the supported `>=1.13 <1.16` range,
+resolves the latest stable version in the supported `>=1.13 <1.16` or
+`>=2.0 <2.1` ranges,
 installs it, and writes a lock containing all supported Linux and macOS asset
 digests. Commit that file. Use `pgschema install --frozen` in CI to reject a
 missing lock. `pgschema update --patch` resolves the latest stable release in
@@ -291,8 +292,13 @@ the locked minor line, or the latest compatible stable release if the lock is
 absent. The update downloads and verifies the current-platform binary before
 atomically replacing the lock.
 
-To move to a newer minor line, keep a copy of the old lock, remove it from the
-project root, run `pgschema install`, and review and commit the new lock.
+To move to a newer minor or major line, keep a copy of the old lock, remove it
+from the project root, run `pgschema install`, and review and commit the new
+lock. When moving to pgschema 2.0, move any `.pgschemaignore` rules into the
+`[ignore]` table in `pgschema.toml` and remove `.pgschemaignore` from the project
+root. For example, `[tables]` with `patterns = ["temp_*"]` becomes `[ignore]`
+with `tables = ["temp_*"]`. pgschema 2.0 stops with a migration error while
+`.pgschemaignore` is present. See [pgplex/pgschema#713](https://github.com/pgplex/pgschema/pull/713).
 Validate the upgrade on a test database with a saved plan, a second empty plan
 after apply, and `verify` before using it on a production target.
 
@@ -324,10 +330,10 @@ Explicit target `application_name`, `options`, `role`, or `statement_timeout`
 therefore fail before the provider starts instead of leaking into the plan
 database or being silently ignored.
 `pgschema apply -- --plan plan.json` applies a reviewed plan without requiring
-the local `schema.sql`. The supported pgschema `>=1.13 <1.16` range accepts one
-`--schema` value, so multi-schema configurations fail explicitly. This range
-preserves the complete function-local `SET` contract; the fixed upstream defect
-is tracked in [pgplex/pgschema#526](https://github.com/pgplex/pgschema/issues/526).
+the local `schema.sql`. The supported pgschema releases accept one `--schema`
+value, so multi-schema configurations fail explicitly. They preserve the
+complete function-local `SET` contract. See
+[pgplex/pgschema#526](https://github.com/pgplex/pgschema/issues/526).
 
 Use provider-aware `dev` while developing built-in migrations and SQL:
 

@@ -19,7 +19,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: PostgreSQL, Node/Bun/Deno, TypeScript, and operating system versions
+      description: PostgreSQL, Node.js or Bun, TypeScript, and operating system versions
       placeholder: PostgreSQL 17, Node 24, TypeScript 6.0, Linux
     validations:
       required: true

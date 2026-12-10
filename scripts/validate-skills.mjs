@@ -125,7 +125,7 @@ if (existsSync(setupChecklistPath)) {
     /const POLYFILL_DATABASE_TEMPLATE[\s\S]*?import \{ Temporal \} from "([^"]+)";/,
   )?.[1];
   const packageMetadata = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
-  const typescriptPeer = packageMetadata.peerDependencies?.typescript;
+  const stableTypeScriptPeer = packageMetadata.peerDependencies?.typescript?.split(" || ")[0];
   const classicTypeScriptPeer = packageMetadata.peerDependencies?.["@typescript/typescript6"];
 
   if (!fallbackProvider) {
@@ -136,8 +136,8 @@ if (existsSync(setupChecklistPath)) {
   if (!setupChecklist.includes("--temporal-provider native")) {
     errors.push(`${setupChecklistPath}: native Temporal setup must select the native scaffold`);
   }
-  if (!typescriptPeer || !setupChecklist.includes(`"typescript@${typescriptPeer}"`)) {
-    errors.push(`${setupChecklistPath}: TypeScript install must match the package peer range`);
+  if (!stableTypeScriptPeer || !setupChecklist.includes(`"typescript@${stableTypeScriptPeer}"`)) {
+    errors.push(`${setupChecklistPath}: TypeScript install must match the stable package peer range`);
   }
   if (!classicTypeScriptPeer || !setupChecklist.includes(`"@typescript/typescript6@${classicTypeScriptPeer}"`)) {
     errors.push(`${setupChecklistPath}: TypeScript compiler API install must match the package peer range`);
