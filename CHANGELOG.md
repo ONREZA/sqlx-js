@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.40.0](https://github.com/ONREZA/sqlx-js/compare/v0.39.0...v0.40.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **platform:** Deno support has been removed. The supported Bun version follows the latest stable release.
+
+### Features
+
+* **platform:** update runtime compatibility ([#124](https://github.com/ONREZA/sqlx-js/issues/124)) ([027479f](https://github.com/ONREZA/sqlx-js/commit/027479f8433c2287367031ca0d46db8c0e7b16ca))
+
 ## [0.39.0](https://github.com/ONREZA/sqlx-js/compare/v0.38.2...v0.39.0) (2026-11-30)
 
 
