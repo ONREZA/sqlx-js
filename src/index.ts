@@ -68,6 +68,7 @@ export {
 export type {
   TransactionOptions,
   MigrateOptions,
+  PostgresDriver,
   OnQueryEvent,
   OnQueryHook,
   OnQueryHookError,

@@ -2,6 +2,7 @@ import { validateTransactionSettings, type DatabaseProfile } from "./config";
 import type {
   OnQueryHook,
   OnQueryHookError,
+  PostgresDriver,
 } from "./runtime";
 import type { PostgresOptions } from "./pg/driver";
 import type { RuntimeTypeCodecs } from "./postgres-codecs";
@@ -99,7 +100,7 @@ type ManagedClientOptions = {
 
 type ClientExecutionOptions =
   | {
-    driver?: "wire" | "bun";
+    driver?: PostgresDriver;
     queryDescriptors: RuntimeQueryDescriptors;
     execution?: never;
   }

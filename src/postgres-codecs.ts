@@ -1,4 +1,4 @@
-import { EXECUTE_KNOWN_PARAMS, type KnownParamsQueryClient } from "./pg/driver";
+import { EXECUTE_KNOWN_PARAMS, type KnownParamsQueryClient } from "./pg/driver-query";
 import {
   encodePgArrayLiteral,
   encodePgArrayLiteralElements,

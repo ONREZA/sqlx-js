@@ -287,3 +287,52 @@ integration("Bun.SQL honors the profile role and requires a transaction for cont
     await Promise.all([db.close(), contextual.close()]);
   }
 });
+
+test("inherited descriptors cannot bypass native driver validation", () => {
+  const options = Object.create({ queryDescriptors: descriptors });
+  options.driver = "bun";
+  expect(() => createSqlClient("postgres://localhost/example", options)).toThrow("queryDescriptors");
+});
+
+integration("ping reuses the native backend even without a SELECT 1 descriptor", async () => {
+  const pid = "SELECT pg_catalog.pg_backend_pid() AS pid";
+  const events: OnQueryEvent[] = [];
+  const db = createSqlClient(url, {
+    driver: "bun",
+    queryDescriptors: { ...descriptors, queries: { [queryId(pid)]: native() } },
+    max: 1,
+    onQuery: event => { events.push(event); },
+  });
+  try {
+    const before = await db.sql.one(pid);
+    await db.ping();
+    expect(await db.sql.one(pid)).toEqual(before);
+    expect(events.map(event => event.driver)).toEqual(["bun", "bun", "bun"]);
+  } finally {
+    await db.close();
+  }
+});
+
+integration("native reads cannot indefinitely overtake a queued wire query", async () => {
+  const events: OnQueryEvent[] = [];
+  const db = createSqlClient(url, {
+    driver: "bun", max: 2, queryDescriptors: descriptors, onQuery: event => { events.push(event); },
+  });
+  try {
+    const wire = "SELECT 42 AS queued";
+    await db.ready();
+    await db.sql.transaction(async () => {
+      await Promise.all([
+        db.sql.one(scalar, 0),
+        db.sql.one(wire),
+        ...Array.from({ length: 48 }, (_, index) => db.sql.one(scalar, index)),
+      ]);
+    });
+    const position = events.findIndex(event => event.query === wire);
+    expect(position).toBeGreaterThanOrEqual(0);
+    expect(position).toBeLessThan(events.length - 1);
+    expect(events[position]?.driver).toBe("wire");
+  } finally {
+    await db.close();
+  }
+});

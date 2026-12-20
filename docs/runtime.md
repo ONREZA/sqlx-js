@@ -59,6 +59,11 @@ const { userId, postId } = await db.sql.transaction(async (tx) => {
 
 If the callback throws, the transaction is rolled back. The return value of the callback becomes the return value of `transaction`.
 
+Use `db.sql.transaction(...)` for multi-statement work. A standalone
+`BEGIN` or `START TRANSACTION` on a managed client leaves the connection
+inside a transaction. The pool rejects the call and closes that connection
+so another request cannot inherit it.
+
 ### Typed savepoints
 
 Transaction executors expose recursively typed savepoints:
@@ -337,7 +342,7 @@ const db = createSqlClient<SqlxJsRegistry>(process.env.DATABASE_URL, {
 | Operation | Driver with `driver: "bun"` |
 | --- | --- |
 | Root SELECT marked `nativeRead` by prepare, with or without parameters | Bun.SQL |
-| Codec catalog reads during pool startup | Bun.SQL |
+| Codec catalog reads during pool startup and `db.ping()` | Bun.SQL |
 | Writes, locks, other statements and queries missing a descriptor | Wire |
 | Transactions, savepoints and transaction-local profile settings | Wire |
 | Raw clients, advisory locks, migrations and CLI | Wire |
@@ -364,8 +369,11 @@ changes, and Bun.SQL does not expose PostgreSQL ParameterStatus messages.
 Keep the default driver if those objects can change session settings or
 perform external effects. Never add `nativeRead` by hand.
 
-The pool shares its `max` budget across both drivers. With `max: 1`, switching
-drivers replaces the connection. Use a transaction for work that needs the
+Both drivers share the same `max` limit within each pool generation.
+During recovery, a replacement can open connections while the previous
+generation drains. The pool reuses compatible connections for short bursts
+and limits how often newer requests can pass the oldest waiter.
+With `max: 1`, switching drivers replaces the connection. Use a transaction for work that needs the
 same backend. A failed operation is never retried through the other driver.
 Measure your workload with [the Bun benchmark](./benchmarks.md#compared-clients)
 before enabling this option.
@@ -475,7 +483,7 @@ try {
 }
 ```
 
-`sql.one` throws `NoRowsError` on 0 rows and `TooManyRowsError` (with `.actual`) on >1. Both cardinality errors expose the stable optional `.queryId` and `.queryName`; direct manual construction without query metadata leaves them undefined. `QueryTimeoutError` and `QueryAbortedError` expose `.phase`, `.outcome`, `.queryId`, and `.generation`. `ResultDecodeError` identifies a client-side result-codec failure with `.queryId`, optional `.queryName`, zero-based `.columnIndex`, `.column`, `.typeOid`, optional `.hint`, and the original `.cause`. The driver does not attach the raw result value; a codec-supplied cause remains unchanged. Raw clients derive the stable ID from the dispatched SQL, while managed named queries replace it with the source query ID and name. For scanned queries, resolve that ID to current root-relative source sites with `sqlx-js queries explain <query-id>`; runtime errors do not add build-time source paths to their fields. Rejected PostgreSQL temporal infinity values include an `isfinite(...)` normalization hint. The driver drains the PostgreSQL response before rejecting, so a decode failure alone does not recycle an otherwise healthy connection. The failure is post-dispatch: an autocommit mutation may already be durable, so retry only behind application-owned idempotency. Collateral operations rejected during generation recovery receive `GenerationRecycledError`. `ClientClosingError` carries the same fields when shutdown interrupts an accepted operation; an admission rejected after shutdown begins has no operation fields. An expired transaction throws `TransactionTimeoutError` with `.timeoutMs`, `.generation`, and `.outcome` (`rolled_back` only after a clean rollback is confirmed; otherwise `unknown`). Any database error raised by the default runtime is normalized into a `PgError`; `isPgError(error, code?)` narrows by SQLSTATE, while `isPgError(error, { code, message })` matches a generated domain error identity. A server-side `statement_timeout` remains PostgreSQL error `57014`, not a managed `QueryTimeoutError`.
+`sql.one` throws `NoRowsError` on 0 rows and `TooManyRowsError` (with `.actual`) on >1. Both cardinality errors expose the stable optional `.queryId` and `.queryName`; direct manual construction without query metadata leaves them undefined. `QueryTimeoutError` and `QueryAbortedError` expose `.phase`, `.outcome`, `.queryId`, and `.generation`. `ResultDecodeError` identifies a client-side result-codec failure with `.queryId`, optional `.queryName`, zero-based `.columnIndex`, `.column`, `.typeOid`, optional `.hint`, and the original `.cause`. The driver does not attach the raw result value; a codec-supplied cause remains unchanged. Raw clients derive the stable ID from the dispatched SQL, while managed named queries replace it with the source query ID and name. For scanned queries, resolve that ID to current root-relative source sites with `sqlx-js queries explain <query-id>`; runtime errors do not add build-time source paths to their fields. Rejected PostgreSQL temporal infinity values include an `isfinite(...)` normalization hint. The driver drains the PostgreSQL response before rejecting, so a decode failure alone does not recycle an otherwise healthy connection. The failure is post-dispatch: an autocommit mutation may already be durable, so retry only behind application-owned idempotency. Collateral operations rejected during generation recovery receive `GenerationRecycledError`. `ClientClosingError` carries the same fields when shutdown interrupts an accepted operation; an admission rejected after shutdown begins has no operation fields. An expired transaction throws `TransactionTimeoutError` with `.timeoutMs`, `.generation`, and `.outcome` (`rolled_back` if BEGIN was never sent or PostgreSQL confirmed rollback, otherwise `unknown`). Any database error raised by the default runtime is normalized into a `PgError`; `isPgError(error, code?)` narrows by SQLSTATE, while `isPgError(error, { code, message })` matches a generated domain error identity. A server-side `statement_timeout` remains PostgreSQL error `57014`, not a managed `QueryTimeoutError`.
 
 ## Transactions with options
 
@@ -496,7 +504,22 @@ await sql.transaction({
 });
 ```
 
-Base options are `{ isolation?: "read uncommitted" | "read committed" | "repeatable read" | "serializable"; readOnly?: boolean; deferrable?: boolean; timeoutMs?: number; signal?: AbortSignal }`. Profiled clients add the required `settings` object when their profile declares `transactionSettings`. Transaction characteristics are applied via `SET TRANSACTION` immediately after `BEGIN`, followed by transaction-local settings before the callback. The deadline starts before codec bootstrap and covers pool acquisition, `BEGIN`, context setup, the callback, `COMMIT`, and `ROLLBACK`. On expiration the scoped executor is disabled, active statements are cancelled, and the driver is given `cancelGraceMs` to confirm rollback. A clean rollback produces `outcome: "rolled_back"`; an unconfirmed `BEGIN`, `COMMIT`, or `ROLLBACK` produces `unknown` and retires the entire pool generation. Arbitrary non-database work already running inside the callback cannot be forcibly stopped by JavaScript, so external side effects should observe their own signal or be idempotent.
+Base options are `{ isolation?: "read uncommitted" | "read committed" | "repeatable read" | "serializable"; readOnly?: boolean; deferrable?: boolean; timeoutMs?: number; signal?: AbortSignal }`. Profiled clients add the required `settings` object when their profile declares `transactionSettings`. Transaction characteristics are applied via `SET TRANSACTION` immediately after `BEGIN`, followed by transaction-local settings before the callback.
+
+The deadline includes codec bootstrap, connection acquisition, `BEGIN`,
+context setup, the callback, outstanding queries and savepoints, and
+`COMMIT` or `ROLLBACK`. Expiration disables the scoped executor and cancels
+active statements. The driver has one `cancelGraceMs` window to confirm cleanup.
+
+- If `BEGIN` was never sent, a transaction timeout reports `rolled_back`.
+  Cancelling a queued request leaves the current connection owner running.
+- After `BEGIN`, the same outcome requires a confirmed rollback. An
+  unconfirmed `BEGIN`, `COMMIT` or `ROLLBACK` produces `unknown` and
+  retires the pool generation. A commit already sent can still take effect.
+- If the callback throws and rollback also fails, `ConnectionLostError.cause`
+  is an `AggregateError` containing the callback error followed by the cleanup error.
+
+Arbitrary non-database work already running inside the callback cannot be forcibly stopped by JavaScript, so external side effects should observe their own signal or be idempotent.
 
 The transaction-scoped executor is valid only while its callback is active. Capturing `tx` and using it after commit or rollback fails locally without dispatching SQL.
 

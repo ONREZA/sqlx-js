@@ -36,6 +36,7 @@ const allowedRuntimeFiles = new Set([
   "dist/src/pg/bun-sql.js",
   "dist/src/pg/driver.js",
   "dist/src/pg/driver-codecs.js",
+  "dist/src/pg/driver-query.js",
   "dist/src/pg/oids.js",
   "dist/src/pg/scram.js",
   "dist/src/pg/temporal-codecs.js",

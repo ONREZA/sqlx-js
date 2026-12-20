@@ -63,8 +63,10 @@ export {
   type ResultDecodeErrorDetails,
 } from "./runtime-errors";
 
+export type PostgresDriver = "wire" | "bun";
+
 export type OnQueryEvent = {
-  driver?: "wire" | "bun";
+  driver?: PostgresDriver;
   queryId: string;
   queryName?: string;
   profile?: string;

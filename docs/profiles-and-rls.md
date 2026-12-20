@@ -247,14 +247,19 @@ and code, while PostgreSQL errors additionally preserve SQLSTATE and severity.
 The server message is omitted because PostgreSQL may include parameter values in it.
 It never includes a connection URL, credentials, SQL parameters, or certificate
 objects. `query-timeout` reports the stable ID,
-generation, phase, and outcome while the managed runtime cancels the query and
-retires the poisoned generation. `state-change` reports `healthy`,
+generation, phase, and outcome. A root query that expires while waiting for
+a slot or encoding known parameters reports `not_sent` and leaves other
+operations running. A timeout during shared codec bootstrap or after dispatch
+retires the generation. Adaptive execution sends Parse and Describe before
+encoding parameters, so a timeout during that step reports `unknown`. `state-change` reports `healthy`,
 `poisoned`, `recycling`, `failed`, `closing`, and `closed` transitions.
 
 `db.snapshot()` synchronously returns `{ generation, state, activeOperations, lastSuccessAt, lastTimeoutAt, recycleCount }`. `db.ready({ timeoutMs })` bounds codec discovery. `db.ping({ timeoutMs })` performs `SELECT 1` through the same bootstrap, deadline, pool, and observer path as application SQL.
 
 `db.close({ graceMs, forceAfterMs })` is terminal for that scoped client: admission stops immediately, active operations receive the grace window, and remaining promises plus pools are forcibly terminated within the total `forceAfterMs` bound. Repeated calls share the same close promise.
 
+The wire driver waits for a pending PostgreSQL cancellation request to
+finish before reusing the backend. A failed cancellation closes that connection.
 `query.cancel()` is best-effort. Once a user statement has been sent to
 PostgreSQL, a timeout is always reported as `outcome: "unknown"`: the statement
 may have completed, so sqlx-js never retries it automatically. All active

@@ -1,11 +1,31 @@
 import { BunPgClient, validateBunOptions } from "./bun-sql";
-import type { RuntimeQueryResult } from "../runtime";
-import type { SqlxJson } from "../json-value";
+import type { PostgresDriver } from "../runtime";
+import {
+  DriverQuery,
+  DriverQueryClient,
+  QUERY_DISPATCHED_AT,
+  QUERY_MEASURES_ACQUIRE,
+  QUERY_STARTED_AT,
+  resultWithMetadata,
+  type MutablePostgresQueryTiming,
+  queryCancelledBeforeDispatch,
+  type PostgresQueryClient,
+  type PostgresResult,
+} from "./driver-query";
+export {
+  EXECUTE_KNOWN_PARAMS,
+  queryDispatchedAt,
+  type KnownParamsQueryClient,
+  type PostgresPendingQuery,
+  type PostgresQueryClient,
+  type PostgresQueryTiming,
+  type PostgresResult,
+} from "./driver-query";
 import { resolveTemporalPolicy, type TemporalPolicyOptions } from "../temporal";
 import { resolveTemporalApi, type TemporalApi } from "../temporal-api";
 import {
   builtinParsers, builtinSerializers, decodeDataRow, decodeTextRow, encodeParameter,
-  enforceBuiltinContracts, installNumericTypes, PARAMETER, type PostgresParameter,
+  enforceBuiltinContracts, installNumericTypes,
 } from "./driver-codecs";
 export type { PostgresParameter } from "./driver-codecs";
 import {
@@ -63,34 +83,6 @@ export type ParsedPostgresOptions = {
   serializers: Record<number, (value: unknown) => unknown>;
 };
 
-export type PostgresResult<Row extends Record<string, unknown> = Record<string, unknown>> =
-  Row[] & RuntimeQueryResult;
-
-export type PostgresPendingQuery<Row extends Record<string, unknown> = Record<string, unknown>> =
-  PromiseLike<PostgresResult<Row>> & {
-    readonly timing?: PostgresQueryTiming;
-    execute(): PostgresPendingQuery<Row>;
-    cancel(): Promise<void> | void;
-    values(): Promise<unknown[][]>;
-  };
-
-export type PostgresQueryTiming = {
-  driver?: "wire" | "bun";
-  acquireDurationMs?: number;
-  executionDurationMs?: number;
-  connectionCreated?: boolean;
-};
-
-export type PostgresQueryClient = {
-  unsafe<Row extends Record<string, unknown> = Record<string, unknown>>(
-    query: string,
-    params?: unknown[],
-  ): PostgresPendingQuery<Row>;
-  typed<T>(value: T, oid: number): PostgresParameter<T>;
-  array<T>(value: readonly T[], arrayOid?: number): PostgresParameter<readonly T[]>;
-  json<T>(value: SqlxJson<T>): PostgresParameter<SqlxJson<T>>;
-};
-
 export type PostgresClient = PostgresQueryClient & {
   begin<T>(fn: (client: PostgresQueryClient) => T | Promise<T>): Promise<T>;
   begin<T>(options: string, fn: (client: PostgresQueryClient) => T | Promise<T>): Promise<T>;
@@ -101,19 +93,6 @@ export type PostgresSession = PostgresQueryClient & {
   end(): Promise<void>;
 };
 
-export const EXECUTE_KNOWN_PARAMS = Symbol("sqlx-js.postgres.execute-known-params");
-
-export type KnownParamsQueryClient = {
-  [EXECUTE_KNOWN_PARAMS]<Row extends Record<string, unknown> = Record<string, unknown>>(
-    query: string,
-    parameterOids: readonly number[],
-    params: unknown[],
-    nativeRead?: boolean,
-  ): PostgresPendingQuery<Row>;
-};
-
-const RESULT_VALUES = Symbol("sqlx-js.postgres.result-values");
-
 type ConnectionLease = {
   slot: ConnectionSlot;
   release(): void;
@@ -121,24 +100,14 @@ type ConnectionLease = {
 
 type AcquireWaiter = {
   native: boolean;
+  bypasses: number;
   resolve(lease: ConnectionLease): void;
   reject(error: unknown): void;
 };
 
-const QUERY_STARTED_AT = Symbol("sqlx-js.query-started-at");
-const QUERY_MEASURES_ACQUIRE = Symbol("sqlx-js.query-measures-acquire");
-const QUERY_DISPATCHED_AT = Symbol("sqlx-js.query-dispatched-at");
-type MutablePostgresQueryTiming = PostgresQueryTiming & {
-  [QUERY_STARTED_AT]?: number;
-  [QUERY_MEASURES_ACQUIRE]?: boolean;
-  [QUERY_DISPATCHED_AT]?: number;
-};
-
-export function queryDispatchedAt(timing: PostgresQueryTiming | undefined): number | undefined {
-  return (timing as MutablePostgresQueryTiming | undefined)?.[QUERY_DISPATCHED_AT];
-}
-
 const DEFAULT_MAX_CONNECTIONS = 10;
+// Absorb short bursts during connection startup without starving an older request.
+const MAX_DRIVER_BYPASSES = 16;
 const MAX_MILLISECONDS = 2_147_483_647;
 
 function optionalMilliseconds(
@@ -159,13 +128,28 @@ function optionalMilliseconds(
 export function createPostgresClient(
   connection: string | ConnConfig,
   options: PostgresOptions = {},
-  driver: "wire" | "bun" = "wire",
+  managedDriver?: PostgresDriver,
 ): PostgresClient {
   return new PostgresPool(
     typeof connection === "string" ? parseDatabaseUrl(connection) : connection,
     options,
-    driver === "bun",
+    managedDriver,
   );
+}
+
+export type TransactionAdmission = {
+  expired?: Error;
+  checkDeadline?: () => void;
+  cancelAcquire?: (reason?: Error) => void;
+  begin?: DriverQuery<Record<string, unknown>>;
+};
+
+export function beginManagedTransaction<T>(
+  pool: PostgresClient,
+  admission: TransactionAdmission,
+  callback: (client: PostgresQueryClient) => Promise<T>,
+): Promise<T> {
+  return pool instanceof PostgresPool ? pool.begin("", callback, admission) : pool.begin(callback);
 }
 
 export async function createPostgresSession(
@@ -179,7 +163,7 @@ export async function createPostgresSession(
   return await pool.reserveSession();
 }
 
-class PostgresPool implements PostgresClient {
+class PostgresPool extends DriverQueryClient implements PostgresClient {
   readonly options: ParsedPostgresOptions;
   private readonly config: ConnConfig;
   private readonly slots = new Set<ConnectionSlot>();
@@ -190,7 +174,8 @@ class PostgresPool implements PostgresClient {
   private closing = false;
   private closePromise: Promise<void> | undefined;
 
-  constructor(resolvedConfig: ConnConfig, options: PostgresOptions, private readonly native = false) {
+  constructor(resolvedConfig: ConnConfig, options: PostgresOptions, private readonly managedDriver?: PostgresDriver) {
+    super();
     const max = options.max ?? DEFAULT_MAX_CONNECTIONS;
     if (!Number.isSafeInteger(max) || max < 1) {
       throw new Error(`sqlx-js: max must be a positive integer, got ${String(max)}`);
@@ -220,7 +205,7 @@ class PostgresPool implements PostgresClient {
       config.startupParameters = { ...(config.startupParameters ?? {}), role: options.role };
     }
     if (options.onNotice !== undefined) config.onNotice = options.onNotice;
-    if (native) validateBunOptions(config);
+    if (managedDriver === "bun") validateBunOptions(config);
     resolveTemporalPolicy(options.temporal);
     const temporalApi = resolveTemporalApi(options.temporalApi);
     const types = options.types ?? {};
@@ -244,35 +229,19 @@ class PostgresPool implements PostgresClient {
     this.config = config;
   }
 
-  unsafe<Row extends Record<string, unknown> = Record<string, unknown>>(
-    query: string,
-    params: unknown[] = [],
-  ): PostgresPendingQuery<Row> {
-    return this.rootQuery(query, params);
-  }
-
-  [EXECUTE_KNOWN_PARAMS]<Row extends Record<string, unknown> = Record<string, unknown>>(
-    query: string,
-    parameterOids: readonly number[],
-    params: unknown[],
-    nativeRead = false,
-  ): PostgresPendingQuery<Row> {
-    return this.rootQuery(query, params, parameterOids, nativeRead);
-  }
-
-  private rootQuery<Row extends Record<string, unknown>>(
+  protected createQuery<Row extends Record<string, unknown>>(
     query: string,
     params: unknown[],
     parameterOids?: readonly number[],
     nativeRead = false,
-  ): PostgresPendingQuery<Row> {
+  ): DriverQuery<Row> {
     return new DriverQuery<Row>(
-      async (setCancel, isCancelled, timing) => {
+      async (setCancel, checkDispatch, timing) => {
         timing[QUERY_MEASURES_ACQUIRE] = true;
-        const lease = await this.acquire(this.native && nativeRead, setCancel, isCancelled);
+        const lease = await this.acquire(this.managedDriver === "bun" && nativeRead, setCancel, checkDispatch);
         try {
-          const result = await lease.slot.query<Row>(query, params, setCancel, isCancelled, true, parameterOids, timing);
-          if (this.native && lease.slot.transactionStatus() === "T") {
+          const result = await lease.slot.query<Row>(query, params, setCancel, checkDispatch, true, parameterOids, timing);
+          if (this.managedDriver && lease.slot.transactionStatus() === "T") {
             const error = new Error("sqlx-js: use sql.transaction() to start a transaction");
             this.retire(lease.slot, error);
             throw error;
@@ -285,50 +254,72 @@ class PostgresPool implements PostgresClient {
     );
   }
 
-  typed<T>(value: T, oid: number): PostgresParameter<T> {
-    return { [PARAMETER]: true, value, oid, source: "typed" };
-  }
-
-  array<T>(value: readonly T[], arrayOid = 0): PostgresParameter<readonly T[]> {
-    return { [PARAMETER]: true, value, oid: arrayOid, source: "array" };
-  }
-
-  json<T>(value: SqlxJson<T>): PostgresParameter<SqlxJson<T>> {
-    return { [PARAMETER]: true, value, oid: 3802, source: "json" };
-  }
-
   async begin<T>(
     options: string | ((client: PostgresQueryClient) => T | Promise<T>),
     fn?: (client: PostgresQueryClient) => T | Promise<T>,
+    admission?: TransactionAdmission,
   ): Promise<T> {
     const callback = typeof options === "function" ? options : fn;
     const transactionOptions = typeof options === "string" ? options : "";
     if (!callback) throw new Error("sqlx-js: transaction callback is required");
-    const lease = await this.acquire();
-    const setup = new ReservedClient(lease.slot, "always", "transaction");
-    const client = new ReservedClient(lease.slot, "never", "transaction");
+    const lease = await this.acquire(false, cancel => {
+      if (admission) admission.cancelAcquire = cancel;
+    });
+    const client = new ReservedClient(lease.slot, "transaction");
     try {
-      await setup.unsafe(`BEGIN${transactionOptions ? ` ${transactionOptions}` : ""}`);
+      if (admission?.expired) throw admission.expired;
+      if (admission) admission.cancelAcquire = undefined;
+      const begin = client.unsafe(`BEGIN${transactionOptions ? ` ${transactionOptions}` : ""}`);
+      if (admission) {
+        admission.begin = begin;
+        begin.checkBeforeDispatch = admission.checkDeadline;
+      }
+      try {
+        await begin;
+      } catch (error) {
+        if (admission?.expired && !begin.dispatched) throw admission.expired;
+        throw error;
+      } finally {
+        if (admission) admission.begin = undefined;
+      }
+      const commit = client.unsafe("COMMIT");
+      commit.checkBeforeDispatch = admission?.checkDeadline;
       try {
         const result = await callback(client);
-        const transactionStatus = lease.slot.transactionStatus();
-        if (transactionStatus !== "T" && transactionStatus !== "E") {
+        if (!lease.slot.inTransaction()) {
           throw new Error("sqlx-js: transaction ended before its callback completed");
         }
-        const committed = await client.unsafe("COMMIT");
+        const committed = await commit;
         if (committed.command !== "COMMIT") {
           throw new Error(`sqlx-js: PostgreSQL returned ${committed.command ?? "no command"} instead of COMMIT`);
         }
         return result;
       } catch (error) {
-        try {
-          await client.unsafe("ROLLBACK");
-        } catch {}
+        if (commit.dispatched) throw error;
+        if (lease.slot.transactionStatus() === "I" && !admission?.expired) throw error;
+        await this.rollback(client, lease.slot, error);
         throw error;
       }
     } finally {
       client.deactivate();
+      if (lease.slot.inTransaction()) this.retire(lease.slot, new Error("transaction remained open"));
       lease.release();
+    }
+  }
+
+  private async rollback(client: ReservedClient, slot: ConnectionSlot, error: unknown): Promise<void> {
+    try {
+      if (!slot.inTransaction()) throw new Error("transaction connection is no longer active");
+      const rollback = await client.unsafe("ROLLBACK");
+      if (rollback.command !== "ROLLBACK" || slot.transactionStatus() !== "I") {
+        throw new Error("expected an idle connection after ROLLBACK");
+      }
+    } catch (cause) {
+      const lost = new ConnectionLostError(
+        new AggregateError([error, cause], "PostgreSQL did not confirm ROLLBACK", { cause: error }),
+      );
+      this.retire(slot, lost);
+      throw lost;
     }
   }
 
@@ -360,12 +351,12 @@ class PostgresPool implements PostgresClient {
 
   private async acquire(
     native = false,
-    setCancel?: (cancel: () => void) => void,
-    isCancelled?: () => boolean,
+    setCancel?: (cancel: (reason?: Error) => void) => void,
+    checkDispatch?: () => void,
   ): Promise<ConnectionLease> {
     if (this.closing) throw new Error("sqlx-js: PostgreSQL pool is closed");
-    if (isCancelled?.()) throw queryCancelledBeforeDispatch();
-    const index = this.native
+    checkDispatch?.();
+    const index = this.managedDriver === "bun"
       ? this.idle.findLastIndex((slot) => slot.native === native)
       : this.idle.length - 1;
     const idle = index === -1 ? undefined
@@ -379,13 +370,13 @@ class PostgresPool implements PostgresClient {
     }
     if (this.slots.size < this.options.max) return this.lease(this.createSlot(native));
     return await new Promise<ConnectionLease>((resolve, reject) => {
-      const waiter: AcquireWaiter = { native, resolve, reject };
+      const waiter: AcquireWaiter = { native, bypasses: 0, resolve, reject };
       this.waiters.push(waiter);
-      setCancel?.(() => {
+      setCancel?.((reason) => {
         const index = this.waiters.indexOf(waiter);
         if (index < 0) return;
         this.waiters.splice(index, 1);
-        reject(queryCancelledBeforeDispatch());
+        reject(reason ?? queryCancelledBeforeDispatch());
       });
     });
   }
@@ -406,9 +397,14 @@ class PostgresPool implements PostgresClient {
           this.retire(slot, new Error("sqlx-js: PostgreSQL connection reached maxLifetimeMs"));
           return;
         }
-        if (this.waiters.length && this.waiters[0]!.native !== slot.native) {
-          const compatible = this.waiters.findIndex((waiter) => waiter.native === slot.native);
-          if (compatible !== -1 && [...this.slots].some((other) => other.native !== slot.native)) {
+        const first = this.waiters[0];
+        if (first && first.native !== slot.native) {
+          const compatible = first.bypasses < MAX_DRIVER_BYPASSES
+            && [...this.slots].some(other => other.native === first.native)
+            ? this.waiters.findIndex(waiter => waiter.native === slot.native)
+            : -1;
+          if (compatible !== -1) {
+            first.bypasses++;
             this.waiters.splice(compatible, 1)[0]!.resolve(this.lease(slot));
           } else {
             this.retire(slot, new Error("sqlx-js: switching PostgreSQL driver"));
@@ -461,68 +457,28 @@ class PostgresPool implements PostgresClient {
   }
 }
 
-type ReconnectPolicy = "always" | "initial" | "never";
-
-class ReservedClient implements PostgresQueryClient {
+class ReservedClient extends DriverQueryClient {
   private active = true;
+  private initial = true;
 
   constructor(
     private readonly slot: ConnectionSlot,
-    private reconnectPolicy: ReconnectPolicy,
     private readonly scope: "session" | "transaction",
-  ) {}
-
-  unsafe<Row extends Record<string, unknown> = Record<string, unknown>>(
-    query: string,
-    params: unknown[] = [],
-  ): PostgresPendingQuery<Row> {
-    return new DriverQuery<Row>(
-      (setCancel, isCancelled, timing) => {
-        this.assertActive();
-        return this.slot.query(
-          query,
-          params,
-          setCancel,
-          isCancelled,
-          this.allowReconnect(),
-          undefined,
-          timing,
-        );
-      },
-    );
+  ) {
+    super();
   }
 
-  [EXECUTE_KNOWN_PARAMS]<Row extends Record<string, unknown> = Record<string, unknown>>(
+  protected createQuery<Row extends Record<string, unknown>>(
     query: string,
-    parameterOids: readonly number[],
     params: unknown[],
-  ): PostgresPendingQuery<Row> {
-    return new DriverQuery<Row>(
-      (setCancel, isCancelled, timing) => {
-        this.assertActive();
-        return this.slot.query(
-          query,
-          params,
-          setCancel,
-          isCancelled,
-          this.allowReconnect(),
-          parameterOids,
-          timing,
-        );
-      },
-    );
-  }
-
-  typed<T>(value: T, oid: number): PostgresParameter<T> {
-    return { [PARAMETER]: true, value, oid, source: "typed" };
-  }
-
-  array<T>(value: readonly T[], arrayOid = 0): PostgresParameter<readonly T[]> {
-    return { [PARAMETER]: true, value, oid: arrayOid, source: "array" };
-  }
-
-  json<T>(value: SqlxJson<T>): PostgresParameter<SqlxJson<T>> {
-    return { [PARAMETER]: true, value, oid: 3802, source: "json" };
+    parameterOids?: readonly number[],
+  ): DriverQuery<Row> {
+    return new DriverQuery<Row>((setCancel, checkDispatch, timing) => {
+      this.assertActive();
+      const allowConnect = this.initial;
+      this.initial = false;
+      return this.slot.query<Row>(query, params, setCancel, checkDispatch, allowConnect, parameterOids, timing);
+    });
   }
 
   deactivate(): void {
@@ -536,92 +492,19 @@ class ReservedClient implements PostgresQueryClient {
     }
     throw new Error("sqlx-js: PostgreSQL session client cannot be used after the session ends");
   }
-
-  private allowReconnect(): boolean {
-    if (this.reconnectPolicy === "always") return true;
-    if (this.reconnectPolicy === "never") return false;
-    this.reconnectPolicy = "never";
-    return true;
-  }
 }
 
 class DedicatedSessionClient extends ReservedClient implements PostgresSession {
   private endPromise?: Promise<void>;
 
   constructor(slot: ConnectionSlot, private readonly closePool: () => Promise<void>) {
-    super(slot, "initial", "session");
+    super(slot, "session");
   }
 
   end(): Promise<void> {
     if (this.endPromise) return this.endPromise;
     this.deactivate();
     return this.endPromise = this.closePool();
-  }
-}
-
-class DriverQuery<Row extends Record<string, unknown>> implements PostgresPendingQuery<Row> {
-  readonly timing: MutablePostgresQueryTiming = {};
-  private promise: Promise<PostgresResult<Row>> | undefined;
-  private cancelCurrent: (() => Promise<void> | void) | undefined;
-  private cancelResult: Promise<void> | void = undefined;
-  private cancelled = false;
-
-  constructor(
-    private readonly start: (
-      setCancel: (cancel: () => Promise<void> | void) => void,
-      isCancelled: () => boolean,
-      timing: MutablePostgresQueryTiming,
-    ) => Promise<PostgresResult<Row>>,
-  ) {}
-
-  execute(): this {
-    if (!this.promise) {
-      let started: Promise<PostgresResult<Row>>;
-      this.timing[QUERY_STARTED_AT] = performance.now();
-      try {
-        started = this.start(
-          (cancel) => {
-            this.cancelCurrent = cancel;
-            if (this.cancelled) this.cancelResult = cancel();
-          },
-          () => this.cancelled,
-          this.timing,
-        );
-      } catch (error) {
-        started = Promise.reject(error);
-      }
-      this.promise = started.finally(() => {
-        if (this.timing[QUERY_MEASURES_ACQUIRE]) {
-          this.timing.acquireDurationMs ??= performance.now() - this.timing[QUERY_STARTED_AT]!;
-        }
-        delete this.timing[QUERY_STARTED_AT];
-        delete this.timing[QUERY_MEASURES_ACQUIRE];
-        delete this.timing[QUERY_DISPATCHED_AT];
-        this.cancelCurrent = undefined;
-      });
-    }
-    return this;
-  }
-
-  cancel(): Promise<void> | void {
-    if (this.cancelled) return this.cancelResult;
-    this.cancelled = true;
-    this.cancelResult = this.cancelCurrent?.();
-    return this.cancelResult;
-  }
-
-  async values(): Promise<unknown[][]> {
-    this.execute();
-    const result = await this.promise!;
-    return (result as PostgresResult<Row> & { [RESULT_VALUES]?: unknown[][] })[RESULT_VALUES]
-      ?? result.map((row) => Object.values(row));
-  }
-
-  then<TResult1 = PostgresResult<Row>, TResult2 = never>(
-    onfulfilled?: ((value: PostgresResult<Row>) => TResult1 | PromiseLike<TResult1>) | null,
-    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-  ): PromiseLike<TResult1 | TResult2> {
-    return this.execute().promise!.then(onfulfilled, onrejected);
   }
 }
 
@@ -642,13 +525,13 @@ class ConnectionSlot {
     query: string,
     params: unknown[],
     setCancel: (cancel: () => Promise<void> | void) => void,
-    isCancelled: () => boolean,
+    checkDispatch: () => void,
     allowReconnect: boolean,
     parameterOids?: readonly number[],
     timing?: MutablePostgresQueryTiming,
   ): Promise<PostgresResult<Row>> {
     const result = this.tail.then(async () => {
-      if (isCancelled()) throw queryCancelledBeforeDispatch();
+      checkDispatch();
       if (params.some((value) => value === undefined)) {
         throw new Error("sqlx-js: undefined is not a PostgreSQL value; pass null explicitly");
       }
@@ -666,13 +549,8 @@ class ConnectionSlot {
         client = await this.readyClient(allowReconnect, startupAbort.signal);
         connectionCreated = true;
       }
-      setCancel(() => client.cancel());
-      if (isCancelled()) {
-        const error = queryCancelledBeforeDispatch();
-        client.destroy(error);
-        throw error;
-      }
       let executionStartedAt: number | undefined;
+      let cancellation: Promise<void> | undefined;
       try {
         const acquiredAt = performance.now();
         if (timing?.[QUERY_MEASURES_ACQUIRE] && timing[QUERY_STARTED_AT] !== undefined) {
@@ -684,14 +562,19 @@ class ConnectionSlot {
           decodeDataRow<Row>(payload, fields, this.options.parsers, values, query);
         const serialize = (oids: readonly number[]) => {
           const encoded = params.map((value, index) => encodeParameter(value, this.options, oids[index]));
-          if (isCancelled()) {
-            const error = queryCancelledBeforeDispatch();
-            client.destroy(error);
-            throw error;
-          }
+          // Adaptive queries still have a Bind/Execute boundary after Describe.
+          if (!parameterOids) checkDispatch();
           return encoded;
         };
         const encoded = params.length && parameterOids ? serialize(parameterOids) : [];
+        checkDispatch();
+        setCancel(() => {
+          const request = client.cancel();
+          if (request) {
+            cancellation = request;
+            return request;
+          }
+        });
         executionStartedAt = performance.now();
         if (timing) timing[QUERY_DISPATCHED_AT] = executionStartedAt;
         let raw;
@@ -708,7 +591,6 @@ class ConnectionSlot {
         } else {
           raw = await client.execParamsTextWithSerializer(query, serialize, materializeRow);
         }
-        setCancel(() => {});
         return resultWithMetadata(raw.rows, values, raw.tag);
       } catch (error) {
         if (error instanceof ConnectionLostError || client.isClosed) {
@@ -718,6 +600,15 @@ class ConnectionSlot {
         }
         throw error;
       } finally {
+        setCancel(() => {});
+        // PostgreSQL targets the backend, so a late CancelRequest can hit its next statement.
+        if (cancellation && !client.isClosed) {
+          try {
+            await abortable(cancellation, this.abort.signal);
+          } catch {
+            client.destroy();
+          }
+        }
         if (timing && executionStartedAt !== undefined) {
           timing.executionDurationMs = performance.now() - executionStartedAt;
         }
@@ -746,6 +637,11 @@ class ConnectionSlot {
 
   lifetimeExpired(maxLifetimeMs: number | undefined): boolean {
     return this.lifetimeRemaining(maxLifetimeMs) === 0;
+  }
+
+  inTransaction(): boolean {
+    const status = this.transactionStatus();
+    return status === "T" || status === "E";
   }
 
   transactionStatus(): string | undefined {
@@ -809,10 +705,6 @@ class ConnectionSlot {
   }
 }
 
-function queryCancelledBeforeDispatch(): Error {
-  return new Error("sqlx-js: query cancelled before dispatch");
-}
-
 function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
@@ -831,37 +723,4 @@ async function abortable<T>(value: T | PromiseLike<T>, signal: AbortSignal): Pro
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
-}
-
-function resultWithMetadata<Row extends Record<string, unknown>>(
-  rows: Row[],
-  values: unknown[][],
-  tag: string,
-): PostgresResult<Row> {
-  const commandEnd = tag.indexOf(" ");
-  const command = tag
-    ? commandEnd === -1 ? tag : tag.slice(0, commandEnd)
-    : null;
-  const countStart = tag.lastIndexOf(" ") + 1;
-  let numericCount = countStart < tag.length;
-  for (let index = countStart; index < tag.length; index++) {
-    const code = tag.charCodeAt(index);
-    if (code < 0x30 || code > 0x39) {
-      numericCount = false;
-      break;
-    }
-  }
-  const count = numericCount ? Number(tag.slice(countStart)) : null;
-  Object.defineProperty(rows, RESULT_VALUES, {
-    value: values,
-  });
-  Object.defineProperty(rows, "count", {
-    configurable: true,
-    value: count,
-  });
-  Object.defineProperty(rows, "command", {
-    configurable: true,
-    value: command,
-  });
-  return rows as PostgresResult<Row>;
 }

@@ -294,6 +294,7 @@ jobs:
         run: >-
           bun test tests/prepare.integration.test.ts
           tests/bun-sql.integration.test.ts
+          tests/postgres-recovery.integration.test.ts
           tests/returning.integration.test.ts
           tests/inference-regressions.integration.test.ts
           tests/param-casts.integration.test.ts

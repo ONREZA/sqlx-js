@@ -49,6 +49,8 @@ function temporalApiFixture() {
   };
 }
 
+// Keep the lifecycle and transaction scenarios with their shared fake pool so
+// the mocked ordering of dispatch, interruption and cleanup is visible together.
 function managed(client: PostgresClient, options: CreateSqlClientOptions = {}) {
   return _internal.createManagedClient(() => client, options);
 }
@@ -1239,7 +1241,6 @@ describe("managed generations", () => {
     let executed = 0;
     const db = _internal.createManagedClient(() => {
       created++;
-      if (created > 1) return fakePool(async () => []);
       return fakePool(() => {
         const until = performance.now() + 20;
         while (performance.now() < until) {}
@@ -1260,7 +1261,7 @@ describe("managed generations", () => {
       generation: 1,
     });
     expect(executed).toBe(0);
-    expect(created).toBe(2);
+    expect(created).toBe(1);
     await db.close({ graceMs: 0, forceAfterMs: 0 });
   });
 
@@ -1268,7 +1269,6 @@ describe("managed generations", () => {
     let created = 0;
     const db = _internal.createManagedClient(() => {
       created++;
-      if (created > 1) return fakePool(async () => []);
       return fakePool(async () => [], {
         typed: (value: unknown, oid: number) => {
           const until = performance.now() + 20;
@@ -1284,7 +1284,7 @@ describe("managed generations", () => {
       outcome: "not_sent",
       generation: 1,
     });
-    expect(created).toBe(2);
+    expect(created).toBe(1);
     await db.close({ graceMs: 0, forceAfterMs: 0 });
   });
 
@@ -1898,17 +1898,42 @@ describe("managed transaction deadline", () => {
     await db.close({ graceMs: 0, forceAfterMs: 0 });
   });
 
-  test("does not report success when BEGIN returns after the transaction deadline", async () => {
+  test("a delayed BEGIN rolls back before the expired callback starts", async () => {
+    let entered = false;
+    let rolledBack = false;
+    const db = managed(fakePool(async () => [], {
+      begin: async (fn: (client: PostgresClient) => Promise<unknown>) => {
+        Bun.sleepSync(20);
+        try {
+          return await fn(fakePool(async () => []));
+        } catch (error) {
+          rolledBack = true;
+          throw error;
+        }
+      },
+    }));
+    try {
+      await expect(db.sql.transaction({ timeoutMs: 5 }, async () => { entered = true; }))
+        .rejects.toMatchObject({ name: "TransactionTimeoutError", outcome: "rolled_back" });
+      expect(entered).toBe(false);
+      expect(rolledBack).toBe(true);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("does not report success when COMMIT returns after the transaction deadline", async () => {
     let created = 0;
     const tx = fakePool(async () => []);
     const db = _internal.createManagedClient(() => {
       created++;
       if (created > 1) return fakePool(async () => []);
       return fakePool(async () => [], {
-        begin: (fn: (client: PostgresClient) => Promise<unknown>) => {
+        begin: async (fn: (client: PostgresClient) => Promise<unknown>) => {
+          const result = await fn(tx);
           const until = performance.now() + 20;
           while (performance.now() < until) {}
-          return fn(tx);
+          return result;
         },
       });
     }, { cancelGraceMs: 0 });
@@ -2020,11 +2045,13 @@ describe("managed transaction deadline", () => {
 
   test("reports unknown and recycles when commit never settles", async () => {
     let created = 0;
+    let retired = 0;
     const tx = fakePool(async () => []);
     const db = _internal.createManagedClient(() => {
       created++;
       if (created === 1) {
         return fakePool(async () => [], {
+          end: async () => { retired++; },
           begin: async (fn: (client: PostgresClient) => Promise<unknown>) => {
             await fn(tx);
             return await new Promise(() => {});
@@ -2032,13 +2059,14 @@ describe("managed transaction deadline", () => {
         });
       }
       return fakePool(async () => []);
-    }, { cancelGraceMs: 0 });
+    }, { cancelGraceMs: 20 });
 
     await expect(db.sql.transaction({ timeoutMs: 10 }, async () => {})).rejects.toMatchObject({
       outcome: "unknown",
       generation: 1,
     });
     expect(created).toBe(2);
+    expect(retired).toBe(1);
     expect(db.snapshot()).toEqual(expect.objectContaining({ generation: 2, recycleCount: 1 }));
     await db.close({ graceMs: 0, forceAfterMs: 0 });
   });
