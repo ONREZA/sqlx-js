@@ -319,7 +319,9 @@ class PostgresPool extends DriverQueryClient implements PostgresClient {
         new AggregateError([error, cause], "PostgreSQL did not confirm ROLLBACK", { cause: error }),
       );
       this.retire(slot, lost);
-      throw lost;
+      // Raw begin preserves the callback error. Managed recovery needs a distinct
+      // rejection to distinguish failed cleanup from a confirmed rollback.
+      if (this.managedDriver) throw lost;
     }
   }
 
