@@ -233,45 +233,51 @@ export function decodeDataRow<Row extends Record<string, unknown>>(
     ) | 0;
     offset += 4;
     const field = fields[index]!;
-    let value: unknown = null;
-    if (length !== -1) {
-      try {
-        const parser = parsers[field.typeOid];
-        if (parser === parseBoolean) {
-          value = payload[offset] === 0x74;
-        } else if (parser === parseBytea && field.typeOid === 17) {
-          value = parseByteaBytes(payload, offset, offset + length);
-        } else if (parser === parseIntegerArray) {
-          value = parseIntegerArrayBytes(payload, offset, offset + length);
-        } else if (
-          parser === Number
-          && (field.typeOid === 21 || field.typeOid === 23 || field.typeOid === 26)
-        ) {
-          value = parseInteger(payload, offset, offset + length);
-        } else {
-          const text = decodeTextRange(payload, offset, offset + length);
-          value = parser ? parser(text) : text;
-        }
-        assertNoDateSqlValue(value, "PostgreSQL result");
-      } catch (cause) {
-        throw columnDecodeError(query, index, field.name, field.typeOid, cause);
-      }
-      offset += length;
-    }
+    const value = length === -1 ? null : decodeColumn(
+      payload, offset, offset + length, field.typeOid, field.name, index, parsers, query,
+    );
+    if (length !== -1) offset += length;
     decoded[index] = value;
-    if (field.name === "__proto__") {
-      Object.defineProperty(row, field.name, {
-        value,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    } else {
-      row[field.name as keyof Row] = value as Row[keyof Row];
-    }
+    setColumn(row, field.name, value);
   }
   values.push(decoded);
   return row;
+}
+
+function decodeColumn(
+  payload: Uint8Array,
+  start: number,
+  end: number,
+  oid: number,
+  name: string,
+  index: number,
+  parsers: ParsedPostgresOptions["parsers"],
+  query: string,
+): unknown {
+  try {
+    const parser = parsers[oid];
+    if (parser === parseBoolean) return payload[start] === 0x74;
+    if (parser === parseBytea && oid === 17) return parseByteaBytes(payload, start, end);
+    if (parser === parseIntegerArray) return parseIntegerArrayBytes(payload, start, end);
+    if (parser === Number && (oid === 21 || oid === 23 || oid === 26)) {
+      return parseInteger(payload, start, end);
+    }
+    const text = decodeTextRange(payload, start, end);
+    if (!parser) return text;
+    const value = parser(text);
+    assertNoDateSqlValue(value, "PostgreSQL result");
+    return value;
+  } catch (cause) {
+    throw columnDecodeError(query, index, name, oid, cause);
+  }
+}
+
+function setColumn(row: Record<string, unknown>, name: string, value: unknown): void {
+  if (name === "__proto__") {
+    Object.defineProperty(row, name, { value, enumerable: true, configurable: true, writable: true });
+  } else {
+    row[name] = value;
+  }
 }
 
 function parseBoolean(value: string): boolean {
@@ -431,18 +437,15 @@ export function decodeTextRow<Row extends Record<string, unknown>>(
   values: unknown[][],
   query: string,
 ): Row {
-  const decoded = row.map((bytes, index) => {
-    if (bytes === null) return null;
+  const decoded = new Array<unknown>(row.length);
+  const result = {} as Row;
+  for (let index = 0; index < row.length; index++) {
+    const bytes = row[index]!;
     const { type, name } = columns[index]!;
-    try {
-      const text = bytes.toString("utf8");
-      const value = parsers[type] ? parsers[type](text) : text;
-      assertNoDateSqlValue(value, "PostgreSQL result");
-      return value;
-    } catch (cause) {
-      throw columnDecodeError(query, index, name, type, cause);
-    }
-  });
+    const value = bytes === null ? null : decodeColumn(bytes, 0, bytes.length, type, name, index, parsers, query);
+    decoded[index] = value;
+    setColumn(result, name, value);
+  }
   values.push(decoded);
-  return Object.fromEntries(columns.map(({ name }, index) => [name, decoded[index]])) as Row;
+  return result;
 }
