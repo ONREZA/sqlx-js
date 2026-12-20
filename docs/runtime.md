@@ -4,7 +4,7 @@ Transactions, managed and raw clients, dynamic escape hatches, migrations, lifec
 
 The preferred application boundary is the user-owned `db.ts` created by
 `sqlx-js init`. It imports the generated registry and runtime descriptors, so
-parameterized prepared queries use the one-write path without runtime
+parameterized prepared queries use the default one-write path without runtime
 filesystem discovery.
 
 ## Per-query options
@@ -58,6 +58,11 @@ const { userId, postId } = await db.sql.transaction(async (tx) => {
 ```
 
 If the callback throws, the transaction is rolled back. The return value of the callback becomes the return value of `transaction`.
+
+Use `db.sql.transaction(...)` for multi-statement work. A standalone
+`BEGIN` or `START TRANSACTION` on a managed client leaves the connection
+inside a transaction. The pool rejects the call and closes that connection
+so another request cannot inherit it.
 
 ### Typed savepoints
 
@@ -319,12 +324,70 @@ When a workspace package exports database source to other TypeScript programs, b
 
 The scanner recognizes clients assigned directly from an imported `createSqlClient(...)` (including aliased and namespace imports), so `client.sql(...)`, its cardinality helpers, file queries, and transactions participate in `prepare`.
 
+## Experimental Bun SQL driver
+
+Bun 1.5 and newer can run managed queries through [Bun.SQL](https://bun.com/docs/runtime/sql).
+The default driver is `"wire"` on both Node.js and Bun. Enable Bun.SQL on
+an individual client with the same generated registry, descriptors and Temporal provider.
+
+```ts
+const db = createSqlClient<SqlxJsRegistry>(process.env.DATABASE_URL, {
+  driver: "bun",
+  queryDescriptors,
+  temporalApi: Temporal,
+  onQuery: ({ driver, durationMs }) => console.log(driver, durationMs),
+});
+```
+
+| Operation | Driver with `driver: "bun"` |
+| --- | --- |
+| Root SELECT marked `nativeRead` by prepare, with or without parameters | Bun.SQL |
+| Codec catalog reads during pool startup and `db.ping()` | Bun.SQL |
+| Writes, locks, other statements and queries missing a descriptor | Wire |
+| Transactions, savepoints and transaction-local profile settings | Wire |
+| Raw clients, advisory locks, migrations and CLI | Wire |
+
+`driver: "bun"` requires `queryDescriptors`. During live prepare, sqlx-js uses
+the parsed PostgreSQL statement to select simple reads. Examples include
+`SELECT id FROM items WHERE id = $1` and `SELECT 1`. The classifier excludes
+CTEs, locking clauses, SELECT INTO and unrecognized expressions, including
+nested function calls outside a short list of qualified PostgreSQL built-ins.
+Inspect `onQuery.driver` for the actual route. Runtime dispatch uses the
+generated descriptor and performs no SQL parsing or rewriting for routing.
+
+Each native connection starts with `default_transaction_read_only=on`.
+Startup checks the role, UTC, ISO date format and read-only mode. Subsequent
+reads use a single exchange with `prepare: false`. Bun reports parameter OIDs
+after execution. A mismatch fails the read and discards the connection.
+Both drivers decode raw text with the same codecs and live column OIDs.
+Writes stay on wire so PostgreSQL receives known parameter types before execution.
+
+Use trusted generated descriptors and a schema whose reads preserve session
+state. Static analysis cannot see side effects inside views, policies, casts
+or overloaded operators. PostgreSQL read-only mode still allows session
+changes, and Bun.SQL does not expose PostgreSQL ParameterStatus messages.
+Keep the default driver if those objects can change session settings or
+perform external effects. Never add `nativeRead` by hand.
+
+Both drivers share the same `max` limit within each pool generation.
+During recovery, a replacement can open connections while the previous
+generation drains. The pool reuses compatible connections for short bursts
+and limits how often newer requests can pass the oldest waiter.
+With `max: 1`, switching drivers replaces the connection. Use a transaction for work that needs the
+same backend. A failed operation is never retried through the other driver.
+Measure your workload with [the Bun benchmark](./benchmarks.md#compared-clients)
+before enabling this option.
+
+Requesting Bun.SQL outside Bun 1.5+ fails at client creation. Use the wire
+driver for `hostaddr`, `startupOptions` (including `PGOPTIONS`), `sslrootcert`,
+`sslcert`, `sslkey`, `keepAliveMs` or `onNotice`.
+
 ## Prepared runtime descriptors
 
-`prepare` derives `.sqlx-js/runtime-descriptors.json` for parameterized known
-queries from the canonical per-query cache. Parameterless queries already use
-one write and need no descriptor. Import the JSON explicitly and pass it to
-each managed client that should use the one-write parameter path:
+`prepare` derives `.sqlx-js/runtime-descriptors.json` from the canonical
+per-query cache. It covers parameterized queries and eligible parameterless
+reads. Import the JSON explicitly and pass it to each managed client that
+should use the one-write parameter path.
 
 ```ts
 import { createSqlClient } from "@onreza/sqlx-js";
@@ -350,8 +413,8 @@ For a matching query, built-in type OIDs are used directly. Database-local
 types are stored as schema-qualified names and resolved once per pool
 generation before application SQL is dispatched. Calling `ready()` during
 startup makes a missing database-local type fail before the instance accepts
-traffic. The descriptor contains parameter metadata only; the driver always
-executes the SQL from the current application call. It then sends
+traffic. The descriptor carries parameter types and read eligibility. The driver always
+executes the SQL from the current application call. The default wire driver sends
 `Parse`, `Bind`, `Describe Portal`, `Execute`, and `Sync` in one write while
 retaining PostgreSQL's live `RowDescription`.
 
@@ -363,7 +426,7 @@ scanning can follow a client through a factory or DI container. A contract is
 one query under one connection profile. `doctor` separately reports direct
 execution sites that remain adaptive or cannot be classified. A supplied
 artifact with an incompatible revision, malformed matching contract, wrong
-profile role, or missing database-local type fails closed. PostgreSQL validates
+profile role, or missing database-local type fails closed. On wire, PostgreSQL validates
 the SQL and declared parameter types during `Parse`; if they no longer fit the
 live schema, the following `Execute` is not processed. The descriptor path does
 not add named statements, automatic replay, runtime result validation, or
@@ -420,7 +483,7 @@ try {
 }
 ```
 
-`sql.one` throws `NoRowsError` on 0 rows and `TooManyRowsError` (with `.actual`) on >1. Both cardinality errors expose the stable optional `.queryId` and `.queryName`; direct manual construction without query metadata leaves them undefined. `QueryTimeoutError` and `QueryAbortedError` expose `.phase`, `.outcome`, `.queryId`, and `.generation`. `ResultDecodeError` identifies a client-side result-codec failure with `.queryId`, optional `.queryName`, zero-based `.columnIndex`, `.column`, `.typeOid`, optional `.hint`, and the original `.cause`. The driver does not attach the raw result value; a codec-supplied cause remains unchanged. Raw clients derive the stable ID from the dispatched SQL, while managed named queries replace it with the source query ID and name. For scanned queries, resolve that ID to current root-relative source sites with `sqlx-js queries explain <query-id>`; runtime errors do not add build-time source paths to their fields. Rejected PostgreSQL temporal infinity values include an `isfinite(...)` normalization hint. The driver drains the PostgreSQL response before rejecting, so a decode failure alone does not recycle an otherwise healthy connection. The failure is post-dispatch: an autocommit mutation may already be durable, so retry only behind application-owned idempotency. Collateral operations rejected during generation recovery receive `GenerationRecycledError`. `ClientClosingError` carries the same fields when shutdown interrupts an accepted operation; an admission rejected after shutdown begins has no operation fields. An expired transaction throws `TransactionTimeoutError` with `.timeoutMs`, `.generation`, and `.outcome` (`rolled_back` only after a clean rollback is confirmed; otherwise `unknown`). Any database error raised by the default runtime is normalized into a `PgError`; `isPgError(error, code?)` narrows by SQLSTATE, while `isPgError(error, { code, message })` matches a generated domain error identity. A server-side `statement_timeout` remains PostgreSQL error `57014`, not a managed `QueryTimeoutError`.
+`sql.one` throws `NoRowsError` on 0 rows and `TooManyRowsError` (with `.actual`) on >1. Both cardinality errors expose the stable optional `.queryId` and `.queryName`; direct manual construction without query metadata leaves them undefined. `QueryTimeoutError` and `QueryAbortedError` expose `.phase`, `.outcome`, `.queryId`, and `.generation`. `ResultDecodeError` identifies a client-side result-codec failure with `.queryId`, optional `.queryName`, zero-based `.columnIndex`, `.column`, `.typeOid`, optional `.hint`, and the original `.cause`. The driver does not attach the raw result value; a codec-supplied cause remains unchanged. Raw clients derive the stable ID from the dispatched SQL, while managed named queries replace it with the source query ID and name. For scanned queries, resolve that ID to current root-relative source sites with `sqlx-js queries explain <query-id>`; runtime errors do not add build-time source paths to their fields. Rejected PostgreSQL temporal infinity values include an `isfinite(...)` normalization hint. The driver drains the PostgreSQL response before rejecting, so a decode failure alone does not recycle an otherwise healthy connection. The failure is post-dispatch: an autocommit mutation may already be durable, so retry only behind application-owned idempotency. Collateral operations rejected during generation recovery receive `GenerationRecycledError`. `ClientClosingError` carries the same fields when shutdown interrupts an accepted operation; an admission rejected after shutdown begins has no operation fields. An expired transaction throws `TransactionTimeoutError` with `.timeoutMs`, `.generation`, and `.outcome` (`rolled_back` if BEGIN was never sent or PostgreSQL confirmed rollback, otherwise `unknown`). Any database error raised by the default runtime is normalized into a `PgError`; `isPgError(error, code?)` narrows by SQLSTATE, while `isPgError(error, { code, message })` matches a generated domain error identity. A server-side `statement_timeout` remains PostgreSQL error `57014`, not a managed `QueryTimeoutError`.
 
 ## Transactions with options
 
@@ -441,7 +504,22 @@ await sql.transaction({
 });
 ```
 
-Base options are `{ isolation?: "read uncommitted" | "read committed" | "repeatable read" | "serializable"; readOnly?: boolean; deferrable?: boolean; timeoutMs?: number; signal?: AbortSignal }`. Profiled clients add the required `settings` object when their profile declares `transactionSettings`. Transaction characteristics are applied via `SET TRANSACTION` immediately after `BEGIN`, followed by transaction-local settings before the callback. The deadline starts before codec bootstrap and covers pool acquisition, `BEGIN`, context setup, the callback, `COMMIT`, and `ROLLBACK`. On expiration the scoped executor is disabled, active statements are cancelled, and the driver is given `cancelGraceMs` to confirm rollback. A clean rollback produces `outcome: "rolled_back"`; an unconfirmed `BEGIN`, `COMMIT`, or `ROLLBACK` produces `unknown` and retires the entire pool generation. Arbitrary non-database work already running inside the callback cannot be forcibly stopped by JavaScript, so external side effects should observe their own signal or be idempotent.
+Base options are `{ isolation?: "read uncommitted" | "read committed" | "repeatable read" | "serializable"; readOnly?: boolean; deferrable?: boolean; timeoutMs?: number; signal?: AbortSignal }`. Profiled clients add the required `settings` object when their profile declares `transactionSettings`. Transaction characteristics are applied via `SET TRANSACTION` immediately after `BEGIN`, followed by transaction-local settings before the callback.
+
+The deadline includes codec bootstrap, connection acquisition, `BEGIN`,
+context setup, the callback, outstanding queries and savepoints, and
+`COMMIT` or `ROLLBACK`. Expiration disables the scoped executor and cancels
+active statements. The driver has one `cancelGraceMs` window to confirm cleanup.
+
+- If `BEGIN` was never sent, a transaction timeout reports `rolled_back`.
+  Cancelling a queued request leaves the current connection owner running.
+- After `BEGIN`, the same outcome requires a confirmed rollback. An
+  unconfirmed `BEGIN`, `COMMIT` or `ROLLBACK` produces `unknown` and
+  retires the pool generation. A commit already sent can still take effect.
+- If the callback throws and rollback also fails, `ConnectionLostError.cause`
+  is an `AggregateError` containing the callback error followed by the cleanup error.
+
+Arbitrary non-database work already running inside the callback cannot be forcibly stopped by JavaScript, so external side effects should observe their own signal or be idempotent.
 
 The transaction-scoped executor is valid only while its callback is active. Capturing `tx` and using it after commit or rollback fails locally without dispatching SQL.
 

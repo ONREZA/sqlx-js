@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { analyzeQuery } from "../src/pg/analyze";
 import { buildParamMap, effectiveParamTargets } from "../src/pg/param-map";
-import { classifyPlanValidation } from "../src/pg/plan-classification";
+import { classifyStatement } from "../src/pg/plan-classification";
 import { analyzeSimilarityUnits } from "../src/query-similarity";
 import { fakeSchema, rowDesc } from "./helpers/analyze";
 
@@ -41,7 +41,7 @@ for (const [statement, nullable] of [
       ]));
       expect(result.referencedTables).toEqual([{ schema: undefined, name: "probe" }]);
       expect(result.degraded).toBeUndefined();
-      expect(await classifyPlanValidation(sql)).toBe("planned");
+      expect((await classifyStatement(sql))?.validation).toBe("planned");
     });
   }
 }

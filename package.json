@@ -58,6 +58,7 @@
     "test": "bun test tests --timeout 120000",
     "test:docs": "node scripts/check-doc-links.mjs",
     "test:skills": "node scripts/validate-skills.mjs",
+    "test:bun": "bun check --no-script && bun lint --no-script --quiet src bin scripts tests",
     "test:typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test:example": "node node_modules/typescript/bin/tsc -p example --noEmit",
     "test:runtime-boundary": "bun run build && node scripts/check-runtime-boundary.mjs",
@@ -65,6 +66,7 @@
     "test:postgres-auth-tls": "bun run build && node scripts/postgres-auth-tls-smoke.mjs",
     "test:runtime-soak": "bun run build && node scripts/postgres-runtime-soak.mjs",
     "test:runtime-chaos": "bun run build && node scripts/postgres-runtime-chaos.mjs",
+    "benchmark:postgres:bun": "bun run build && bun scripts/postgres-runtime-benchmark.mjs",
     "benchmark:postgres": "bun run build && node scripts/postgres-runtime-benchmark.mjs",
     "benchmark:postgres:profile": "bun run build && node scripts/profile-postgres-runtime.mjs",
     "test:corpus": "bun scripts/check-production-corpus.ts",
@@ -93,14 +95,14 @@
     "libpg-query": "^18.3.0"
   },
   "devDependencies": {
-    "@testcontainers/postgresql": "^12.2.2",
-    "@types/bun": "^1.4.5",
+    "@testcontainers/postgresql": "^12.2.3",
+    "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "@typescript/typescript6": "^6.0.2",
-    "lefthook": "^2.3.2",
+    "lefthook": "^2.3.3",
     "postgres": "4.3.0",
-    "testcontainers": "^12.2.2",
+    "testcontainers": "^12.2.3",
     "temporal-polyfill": "^1.0.9",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

@@ -22,10 +22,11 @@ const simulatedRttMs = Number(process.env.SQLX_JS_BENCHMARK_RTT_MS ?? 0);
 const wire = descriptorMvp
   ? await import(new URL("./pg/wire.js", runtimeEntryUrl).href)
   : undefined;
-const artifactVersions = descriptorMvp
+const compareDescriptors = descriptorMvp || !!process.versions.bun;
+const artifactVersions = compareDescriptors
   ? await import(new URL("./artifact-versions.js", runtimeEntryUrl).href)
   : undefined;
-const queryIds = descriptorMvp
+const queryIds = compareDescriptors
   ? await import(new URL("./query-id.js", runtimeEntryUrl).href)
   : undefined;
 const suffix = `${process.pid}-${Date.now()}`;
@@ -38,9 +39,10 @@ const providedDatabaseUrl = process.env.SQLX_JS_BENCHMARK_DATABASE_URL;
 const scenarioFilter = process.env.SQLX_JS_BENCHMARK_SCENARIO;
 const driverFilter = process.env.SQLX_JS_BENCHMARK_DRIVER;
 const results = [];
+const rowsQuery = "SELECT pg_catalog.generate_series(1, 100)::int4 AS value";
 const descriptorQuery = "SELECT $1::int4 AS value";
 const descriptorParameterOids = Object.freeze([23]);
-const runtimeDescriptors = descriptorMvp
+const runtimeDescriptors = compareDescriptors
   ? {
     ...artifactVersions.RUNTIME_DESCRIPTOR_VERSION_FENCE,
     configHash: "benchmark",
@@ -51,8 +53,10 @@ const runtimeDescriptors = descriptorMvp
     },
     types: {},
     queries: {
+      [queryIds.queryId(rowsQuery)]: { params: [], nativeRead: true },
       [queryIds.queryId(descriptorQuery)]: {
         params: descriptorParameterOids,
+        nativeRead: true,
       },
     },
     profiles: {},
@@ -231,10 +235,8 @@ async function internalAdapter(databaseUrl, max, name, options = {}) {
   });
   await client.ready({ timeoutMs: 5_000 });
   return {
-    simple: async (value) => (await client.unsafe("SELECT $1::int4 AS value", value))[0].value,
-    rows100: async () => (await client.unsafe(
-      "SELECT generate_series(1, 100)::int4 AS value",
-    )).length,
+    simple: async (value) => (await client.unsafe(descriptorQuery, value))[0].value,
+    rows100: async () => (await client.unsafe(rowsQuery)).length,
     mixedRows: async () => mixedRowsSummary(await client.unsafe(mixedRowsQuery)),
     transaction: async (value) => await client.sql.transaction(async (tx) => {
       const first = await tx("SELECT $1::int4 AS value", value);
@@ -242,6 +244,15 @@ async function internalAdapter(databaseUrl, max, name, options = {}) {
       return [first[0].value, second[0].value];
     }),
     close: async () => await client.close({ graceMs: 1_000, forceAfterMs: 5_000 }),
+  };
+}
+
+function bunAdapter(databaseUrl, max, prepare) {
+  const sql = new Bun.SQL(databaseUrl, prepare ? { max } : { max, prepare: false });
+  return {
+    simple: async (value) => (await sql.unsafe(descriptorQuery, [value]))[0].value,
+    rows100: async () => (await sql`${sql.unsafe(rowsQuery)}`).length,
+    close: () => sql.close(),
   };
 }
 
@@ -255,9 +266,7 @@ async function rawAdapter(databaseUrl, max, name) {
   await client.unsafe("SELECT 1");
   return {
     simple: async (value) => (await client.unsafe("SELECT $1::int4 AS value", [value]))[0].value,
-    rows100: async () => (await client.unsafe(
-      "SELECT generate_series(1, 100)::int4 AS value",
-    )).length,
+    rows100: async () => (await client.unsafe(rowsQuery)).length,
     mixedRows: async () => mixedRowsSummary(await client.unsafe(mixedRowsQuery)),
     transaction: async (value) => await client.begin(async (tx) => {
       const first = await tx.unsafe("SELECT $1::int4 AS value", [value]);
@@ -281,9 +290,7 @@ async function postgresJsAdapter(databaseUrl, max, name, maxPipeline) {
   await sql.unsafe("SELECT 1");
   return {
     simple: async (value) => (await sql.unsafe("SELECT $1::int4 AS value", [value]))[0].value,
-    rows100: async () => (await sql.unsafe(
-      "SELECT generate_series(1, 100)::int4 AS value",
-    )).length,
+    rows100: async () => (await sql.unsafe(rowsQuery)).length,
     mixedRows: async () => mixedRowsSummary(await sql.unsafe(mixedRowsQuery), (value) => value),
     transaction: async (value) => await sql.begin(async (tx) => {
       const first = await tx.unsafe("SELECT $1::int4 AS value", [value]);
@@ -435,23 +442,36 @@ const scenarios = [
     verificationInput: 7,
   },
 ];
-const drivers = descriptorMvp
-  ? [
-    { name: "sqlx-js-managed", create: internalAdapter },
-    {
-      name: "sqlx-js-managed-descriptor",
-      create: (...args) => internalAdapter(...args, { queryDescriptors: runtimeDescriptors }),
-    },
-    { name: "sqlx-js-raw", create: rawAdapter },
-    {
-      name: "sqlx-js-raw-descriptor",
-      create: (...args) => descriptorAdapter(rawAdapter, ...args),
-    },
-  ]
-  : [
-    { name: "sqlx-js-managed", create: internalAdapter },
-    { name: "sqlx-js-raw", create: rawAdapter },
-  ];
+const nativeOptions = { driver: "bun", queryDescriptors: runtimeDescriptors };
+const drivers = [{ name: "sqlx-js-managed", create: internalAdapter }];
+if (compareDescriptors) {
+  drivers.push({
+    name: "sqlx-js-managed-descriptor",
+    create: (...args) => internalAdapter(...args, { queryDescriptors: runtimeDescriptors }),
+  });
+}
+drivers.push({ name: "sqlx-js-raw", create: rawAdapter });
+if (descriptorMvp) {
+  drivers.push({
+    name: "sqlx-js-raw-descriptor",
+    create: (...args) => descriptorAdapter(rawAdapter, ...args),
+  });
+}
+if (process.versions.bun) {
+  drivers.push({
+    nativeReads: true,
+    name: "sqlx-js-bun",
+    create: (...args) => internalAdapter(...args, nativeOptions),
+  }, {
+    nativeReads: true,
+    name: "bun-sql-unprepared",
+    create: (url, max) => bunAdapter(url, max, false),
+  }, {
+    nativeReads: true,
+    name: "bun-sql-default",
+    create: (url, max) => bunAdapter(url, max, true),
+  });
+}
 const postgresJsSerial = {
   name: "postgres.js-serial",
   create: (databaseUrl, max, name) => postgresJsAdapter(databaseUrl, max, name, 1),
@@ -463,19 +483,47 @@ const postgresJsPipelined = {
 
 function scenarioDrivers(scenario) {
   return [
-    ...drivers,
+    ...drivers.filter(driver => !driver.nativeReads || ["simple", "rows100"].includes(scenario.operation)),
     ...(descriptorMvp
       ? []
       : [scenario.postgresPipeline ? postgresJsPipelined : postgresJsSerial]),
   ].filter((driver) => !driverFilter || driver.name === driverFilter);
 }
 
+const selected = scenarios
+  .filter(scenario => !scenarioFilter || scenario.name === scenarioFilter)
+  .map(scenario => ({ scenario, comparisonDrivers: scenarioDrivers(scenario) }))
+  .filter(({ comparisonDrivers }) => comparisonDrivers.length > 0);
+if (!selected.length) {
+  throw new Error(`No benchmark matches scenario=${scenarioFilter ?? "*"} driver=${driverFilter ?? "*"}`);
+}
+if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error("Benchmark rounds must be a positive integer");
+
+async function verifyNativeRouting(databaseUrl) {
+  const operations = new Set(selected
+    .filter(({ comparisonDrivers }) => comparisonDrivers.some(driver => driver.name === "sqlx-js-bun"))
+    .map(({ scenario }) => scenario.operation));
+  if (!operations.size) return;
+  let observed;
+  const probe = await internalAdapter(databaseUrl, 1, "sqlx-js-benchmark-probe", {
+    ...nativeOptions,
+    onQuery(event) { observed = event.driver; },
+  });
+  try {
+    for (const operation of operations) {
+      observed = undefined;
+      await probe[operation](7);
+      assert.equal(observed, "bun", `Expected Bun.SQL for ${operation} in the selected runtime`);
+    }
+  } finally {
+    await probe.close();
+  }
+}
+
 async function runBenchmark(databaseUrl) {
+  await verifyNativeRouting(databaseUrl);
   for (let round = 0; round < rounds; round++) {
-    for (const scenario of scenarios.filter(
-      (candidate) => !scenarioFilter || candidate.name === scenarioFilter,
-    )) {
-      const comparisonDrivers = scenarioDrivers(scenario);
+    for (const { scenario, comparisonDrivers } of selected) {
       const orderedDrivers = round % 2 === 0
         ? comparisonDrivers
         : [...comparisonDrivers].reverse();
@@ -513,9 +561,8 @@ async function runBenchmark(databaseUrl) {
 }
 
 function summarize() {
-  return scenarios
-    .filter((scenario) => !scenarioFilter || scenario.name === scenarioFilter)
-    .flatMap((scenario) => scenarioDrivers(scenario).map((driver) => {
+  return selected.flatMap(({ scenario, comparisonDrivers }) =>
+    comparisonDrivers.map((driver) => {
       const samples = results.filter(
         (result) => result.scenario === scenario.name && result.driver === driver.name,
       );
@@ -566,12 +613,15 @@ try {
     descriptorProtocol = await captureDescriptorProtocol(databaseUrl);
   }
   await runBenchmark(databaseUrl);
+  const preparedDrivers = results.some(result => result.driver === "bun-sql-default") ? ["bun-sql-default"] : [];
   process.stdout.write(`${JSON.stringify({
     postgresImage: providedDatabaseUrl ? null : postgresImage,
     warmupMs,
     durationMs,
     rounds,
-    preparedStatements: false,
+    ...(process.versions.bun
+      ? { bunVersion: process.versions.bun, preparedDrivers }
+      : { preparedStatements: false }),
     runtimeEntry: runtimeEntry ?? null,
     descriptorMvp,
     descriptorProtocol: descriptorProtocol ?? null,

@@ -68,6 +68,7 @@ export {
 export type {
   TransactionOptions,
   MigrateOptions,
+  PostgresDriver,
   OnQueryEvent,
   OnQueryHook,
   OnQueryHookError,
@@ -173,6 +174,7 @@ type ExecutionOptionsFor<Registry extends QueryRegistry> =
         execution?: never;
       } & DescriptorTemporalOptionsFor<Registry>)
       | ({
+        driver?: "wire";
         queryDescriptors?: never;
         execution: "adaptive";
       } & ExplicitTemporalOptionsFor<Registry>)
@@ -183,6 +185,7 @@ type ExecutionOptionsFor<Registry extends QueryRegistry> =
         execution?: never;
       } & DescriptorTemporalOptionsFor<Registry>)
       | ({
+        driver?: "wire";
         queryDescriptors?: never;
         execution?: "adaptive";
       } & ExplicitTemporalOptionsFor<Registry>)

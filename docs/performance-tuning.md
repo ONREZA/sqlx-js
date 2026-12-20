@@ -111,8 +111,10 @@ explicit delivery contract:
 
 The generated JSON uses stable PostgreSQL type identities for
 database-local types and may retain built-in OIDs. The runtime resolves those
-identities once per pool generation, encodes all parameters before dispatch,
-and includes the resolved parameter OIDs in `Parse`. PostgreSQL can then fail
+identities once per pool generation and encodes all parameters before dispatch.
+The default wire driver includes the resolved parameter OIDs in `Parse`.
+The [experimental Bun driver](./runtime.md#experimental-bun-sql-driver)
+checks parameter OIDs after a read. On wire, PostgreSQL can fail
 closed if the prepared contract no longer matches the live schema while the
 client still sends the complete unnamed extended-protocol operation in one
 write.

@@ -184,7 +184,7 @@ behavior. See [Query reuse and similarity audits](./query-audits.md).
 
 The `schema` block is optional. Use `provider: "pgschema"` when sqlx-js should delegate schema planning/apply commands to pgschema. Without `command`, the project must own a committed `pgschema.lock.json` in the root and install its checksum-verified managed binary. `pgschema install` creates a missing lock from the latest stable release in the supported `>=1.13 <1.16` or `>=2.0 <2.1` ranges. `pgschema update --patch` stays within the locked minor line. `command` explicitly opts into another executable and bypasses managed lock ownership. The direct `pgschema exec -- <args>` escape hatch uses the same effective executable but does not apply the connection and schema safeguards owned by managed `plan/apply`. `materializer` is a separate adapter used only by disposable `dev` and `verify`: sqlx-js runs it from the project root with `DATABASE_URL` and `SQLX_JS_SHADOW_DATABASE_URL` set to the shadow database, plus `SQLX_JS_PROJECT_ROOT` and, when present, `SQLX_JS_SCHEMA_FILE`. The command must expand includes, run required pre/post steps, and leave the shadow fully materialized before exiting successfully. It never replaces target `pgschema plan/apply` authority.
 
-Managed [pgschema 2.0.1](https://github.com/pgplex/pgschema/releases/tag/v2.0.1)
+Managed [pgschema 2.0.2](https://github.com/pgplex/pgschema/releases/tag/v2.0.2)
 supports PostgreSQL servers through version 18. Managed provider support for
 PostgreSQL 19 depends on an upstream pgschema release. During experimental
 PostgreSQL 19 support, projects can use built-in migrations or prepare against

@@ -143,6 +143,7 @@ test("Date values are rejected from query results", () => {
 test("Date rejection covers foreign realms and recursively stored values", () => {
   const foreignDate = runInNewContext("new Date('2026-01-02T03:04:05Z')") as Date;
   const foreignMap = runInNewContext("new Map([['createdAt', new Date()]])") as Map<unknown, unknown>;
+  const foreignSet = runInNewContext("new Set([new Date()])") as Set<unknown>;
   const hidden = Symbol("hidden");
   const spoofedTemporal = {
     [Symbol.toStringTag]: "Temporal.Instant",
@@ -151,11 +152,26 @@ test("Date rejection covers foreign realms and recursively stored values", () =>
 
   expect(foreignDate instanceof Date).toBeFalse();
   expect(() => _internal.encodeParam(foreignDate)).toThrow("JavaScript Date is not supported");
+  expect(() => _internal.encodeParam(Object.setPrototypeOf(new Date(), null))).toThrow("JavaScript Date is not supported");
+  expect(() => _internal.renameRows([{ [Symbol.toStringTag]: "Date" }])).not.toThrow();
+  expect(() => _internal.encodeParam({ nested: foreignSet })).toThrow("JavaScript Date is not supported");
   expect(() => _internal.encodeParam({ nested: foreignMap })).toThrow("JavaScript Date is not supported");
   expect(() => _internal.encodeParam(spoofedTemporal)).toThrow("JavaScript Date is not supported");
   expect(() => _internal.renameRows([{ [hidden]: foreignDate }])).toThrow(
     "JavaScript Date is not supported as a PostgreSQL result",
   );
+});
+
+test("Date rejection covers collection proxies with bound iterators", () => {
+  for (const target of [new Set([new Date()]), new Map([["at", new Date()]])]) {
+    const proxy = new Proxy(target, {
+      get(collection, key) {
+        if (key === Symbol.iterator) return collection[Symbol.iterator].bind(collection);
+        return Reflect.get(collection, key);
+      },
+    });
+    expect(() => _internal.renameRows([{ value: proxy }])).toThrow("JavaScript Date is not supported");
+  }
 });
 
 test("defineQuery validates timestamp exceptions at runtime", () => {
@@ -760,6 +776,13 @@ describe("typed errors", () => {
 });
 
 describe("toPgError", () => {
+  test("Bun SQLSTATE comes from errno and transport failures remain distinct", () => {
+    const transport = { name: "PostgresError", code: "ERR_POSTGRES_TLS_NOT_AVAILABLE" };
+    expect(_internal.toPgError(transport)).toBeNull();
+    expect(_internal.toPgError({ ...transport, code: "ERR_POSTGRES_SERVER_ERROR", errno: "23505" })?.code)
+      .toBe("23505");
+  });
+
   test("maps a postgres.js-style driver error to PgError", () => {
     const driver = Object.assign(new Error("duplicate key value"), {
       name: "PostgresError",

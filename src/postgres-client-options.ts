@@ -2,6 +2,7 @@ import { validateTransactionSettings, type DatabaseProfile } from "./config";
 import type {
   OnQueryHook,
   OnQueryHookError,
+  PostgresDriver,
 } from "./runtime";
 import type { PostgresOptions } from "./pg/driver";
 import type { RuntimeTypeCodecs } from "./postgres-codecs";
@@ -99,10 +100,12 @@ type ManagedClientOptions = {
 
 type ClientExecutionOptions =
   | {
+    driver?: PostgresDriver;
     queryDescriptors: RuntimeQueryDescriptors;
     execution?: never;
   }
   | {
+    driver?: "wire";
     queryDescriptors?: never;
     execution?: "adaptive";
   };
@@ -117,6 +120,7 @@ export function normalizeRuntimeDatabaseUrl(url: string): string {
 
 function postgresClientOptions(options: CreateSqlClientOptions): CreateClientOptions {
   const {
+    driver: _driver,
     execution: _execution,
     profile: _profile,
     onQuery: _onQuery,

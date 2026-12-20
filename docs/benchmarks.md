@@ -27,9 +27,23 @@ The supplied database is used as-is and is not removed.
 
 ## Compared clients
 
+Run `bun run benchmark:postgres:bun` for a comparison in the same Bun process.
+The scalar and 100-integer scenarios include the managed Bun driver and direct
+Bun.SQL. Direct clients use Bun's own codecs and pool. The managed variants
+also perform sqlx-js parameter conversion, result decoding and lifecycle
+tracking. The mixed and transaction scenarios use wire in sqlx-js, so the
+benchmark omits native comparisons for them. Both direct Bun clients use the
+extended protocol for the parameterless 100-row query. A separate managed
+client checks the actual driver for each selected native operation before
+timing starts. Measured clients have no query observer.
+
 | Driver | Contract measured |
 | --- | --- |
 | `sqlx-js-managed` | Managed pool generations, runtime codec bootstrap, lifecycle, and query execution |
+| `sqlx-js-managed-descriptor` | Managed wire with generated parameter metadata |
+| `sqlx-js-bun` | Managed Bun.SQL with read descriptors and shared text codecs |
+| `bun-sql-unprepared` | Direct Bun.SQL with `prepare: false` |
+| `bun-sql-default` | Direct Bun.SQL with its default prepared statements |
 | `sqlx-js-raw` | Integrated raw pool and query execution |
 | `postgres.js-serial` | Postgres.js with prepared statements disabled and `max_pipeline: 1` |
 | `postgres.js-pipelined` | Postgres.js with prepared statements disabled and its default `max_pipeline: 100`; used only for the pipelined scenario |
@@ -69,6 +83,10 @@ scenario and driver.
 | `SQLX_JS_BENCHMARK_RUNTIME_ENTRY` | current `dist` | Load a detached built sqlx-js entry for exact A/B runs |
 | `SQLX_JS_BENCHMARK_RTT_MS` | `0` | Add a local TCP proxy with the delay split across both directions |
 | `SQLX_JS_BENCHMARK_DESCRIPTOR_MVP` | `0` | Compare adaptive and known-`int4` one-write paths |
+
+Filters that select no compatible driver and scenario fail before Docker starts.
+On Bun, the JSON field `preparedDrivers` lists only measured drivers with
+prepared statements enabled.
 
 For example, isolate mixed row decoding:
 

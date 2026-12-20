@@ -13,6 +13,7 @@ export type RuntimeDescriptorType = {
 };
 
 export type RuntimeQueryDescriptor = {
+  nativeRead?: boolean;
   params: readonly (number | string)[];
 };
 
@@ -70,6 +71,7 @@ function parseQueries(
       !/^[0-9a-f]{16}$/.test(id)
       || !isRecord(raw)
       || !Array.isArray(raw.params)
+      || (raw.nativeRead !== undefined && typeof raw.nativeRead !== "boolean")
     ) {
       throw descriptorError(`${location}.${id} is malformed`);
     }
@@ -84,6 +86,7 @@ function parseQueries(
       }
     }
     queries.set(id, {
+      ...(raw.nativeRead === true ? { nativeRead: true } : {}),
       params: Object.freeze([...params]) as readonly (number | string)[],
     });
   }

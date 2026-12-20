@@ -38,7 +38,7 @@ export function renderRuntimeDescriptors(
     if (entry.paramTypeIdentities.length !== entry.paramTsTypes.length) {
       throw new Error("sqlx-js: cache entry has incomplete parameter type identities. Run `sqlx-js prepare`.");
     }
-    if (entry.paramTypeIdentities.length === 0) continue;
+    if (entry.paramTypeIdentities.length === 0 && !entry.nativeRead) continue;
     const params = entry.paramTypeIdentities.map((identity) => {
       if (typeof identity === "number") return identity;
       const key = JSON.stringify([identity.schema, identity.name]);
@@ -47,6 +47,7 @@ export function renderRuntimeDescriptors(
     });
     const descriptor: RuntimeQueryDescriptor = {
       params,
+      ...(entry.nativeRead === true ? { nativeRead: true } : {}),
     };
     const id = fingerprint(entry.query);
     if (entry.profile) {

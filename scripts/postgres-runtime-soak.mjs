@@ -1,3 +1,4 @@
+import { readDescriptors } from "./postgres-test-descriptors.mjs";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import process from "node:process";
@@ -63,7 +64,17 @@ function recordUnexpectedError(error) {
 
 const fdStart = fileDescriptorCount();
 let fdPeak = fdStart;
+const read = "SELECT pg_catalog.pg_backend_pid()::int4 AS pid, pg_catalog.pg_sleep(0.005)";
+const sleep = "SELECT pg_catalog.pg_sleep(2)";
+let nativeReads = 0;
 const workload = createSqlClient(databaseUrl, {
+  ...(process.versions.bun ? {
+    driver: "bun",
+    queryDescriptors: readDescriptors(read, sleep),
+    onQuery(event) {
+      if (event.driver === "bun" && !event.error) nativeReads++;
+    },
+  } : {}),
   max: maxConnections,
   temporalApi: Temporal,
   applicationName,
@@ -96,6 +107,8 @@ async function worker(workerId) {
           await tx.one("SELECT $1::int4 AS worker_id", workerId);
           await tx.one("SELECT $1::int4 AS sequence", sequence);
         });
+      } else if (process.versions.bun && sequence % 2 === 1) {
+        await workload.unsafe(read);
       } else {
         await workload.unsafe(
           "SELECT pg_backend_pid()::int4 AS pid, pg_sleep(0.005), $1::int4 AS value",
@@ -134,7 +147,7 @@ async function injectFaults() {
 
     if (Date.now() >= nextTimeout) {
       try {
-        await workload.unsafe("SELECT pg_sleep(2)");
+        await workload.unsafe(sleep);
       } catch (error) {
         recordFault(error);
       }
@@ -172,6 +185,7 @@ try {
   assert.equal(snapshot.activeOperations, 0);
   assert.ok(snapshot.recycleCount > 0);
   assert.ok(metrics.successfulOperations > 0);
+  if (process.versions.bun) assert.ok(nativeReads > 0);
   assert.ok(metrics.terminatedBackends > 0);
   assert.ok(metrics.timeoutOperations > 0);
   assert.ok(metrics.maxBackends <= maxConnections);
@@ -194,6 +208,7 @@ try {
     concurrency,
     operationTimeoutMs,
     ...metrics,
+    nativeReads,
     recycleCount: snapshot.recycleCount,
     fdStart,
     fdPeak,

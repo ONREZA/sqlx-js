@@ -78,6 +78,7 @@ export type CacheInference = {
 export type CacheEntry = {
   query: string;
   profile?: string;
+  nativeRead?: boolean;
   validation?: "planned" | "parse-only";
   inlineQueries?: string[];
   paramOids: number[];
@@ -179,6 +180,9 @@ function assertEntryShape(fp: string, raw: unknown): CacheEntry {
     throw new Error(
       `sqlx-js: cache entry ${fp}.json has invalid parameter type identities. Run \`sqlx-js prepare\`.`,
     );
+  }
+  if (entry.nativeRead !== undefined && typeof entry.nativeRead !== "boolean") {
+    throw new Error(`sqlx-js: cache entry ${fp}.json has invalid nativeRead metadata. Run \`sqlx-js prepare\`.`);
   }
   if (entry.validation !== undefined && entry.validation !== "planned" && entry.validation !== "parse-only") {
     throw new Error(`sqlx-js: cache entry ${fp}.json has invalid validation metadata. Run \`sqlx-js prepare\`.`);

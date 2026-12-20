@@ -429,3 +429,13 @@ test("Cache.replaceAll stages the complete successful query set before pruning",
   expect(cache.list().map((item) => item.fp).sort()).toEqual([leftFp, rightFp].sort());
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("Cache rejects non-boolean native read hints", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sqlx-js-cache-native-read-"));
+  try {
+    writeFileSync(join(dir, "bad.json"), JSON.stringify({ ...emptyEntry("SELECT 1", true), nativeRead: 1 }));
+    expect(() => new Cache(dir).read("bad")).toThrow(/invalid nativeRead/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

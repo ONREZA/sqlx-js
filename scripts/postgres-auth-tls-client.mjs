@@ -1,3 +1,4 @@
+import { readDescriptors } from "./postgres-test-descriptors.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import process from "node:process";
@@ -54,6 +55,35 @@ for (const testCase of cases) {
     process.stdout.write(`${runtime} ${testCase.name} ok\n`);
   } finally {
     await client.end();
+  }
+
+  if (process.versions.bun && testCase.name === "scram-tls-require") {
+    const target = new URL(testCase.url);
+    target.hostname = "127.0.0.1";
+    target.searchParams.delete("hostaddr");
+    const tlsQuery = "SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()";
+    const events = [];
+    const options = {
+      driver: "bun",
+      max: 1,
+      queryDescriptors: readDescriptors(tlsQuery),
+      onQuery: event => events.push(event),
+    };
+    const native = createSqlClient(target.toString(), options);
+    try {
+      assert.equal((await native.sql.one(tlsQuery)).ssl, true);
+      assert.equal(events.at(-1).driver, "bun");
+    } finally {
+      await native.close();
+    }
+    target.searchParams.set("sslmode", "verify-full");
+    const untrusted = createSqlClient(target.toString(), options);
+    try {
+      await assert.rejects(untrusted.sql.one(tlsQuery));
+    } finally {
+      await untrusted.close();
+    }
+    process.stdout.write(`${runtime} native TLS ok\n`);
   }
 
   if (testCase.managedFailure) {

@@ -13,7 +13,7 @@ import {
   type DatabaseTargetSummary,
 } from "../pg/target-summary";
 import { analyzeQuery } from "../pg/analyze";
-import { classifyPlanValidation } from "../pg/plan-classification";
+import { classifyStatement } from "../pg/plan-classification";
 import { isBuiltinOid } from "../pg/oids";
 import { scanProject, type QueryCallSite } from "../scan/scanner";
 import {
@@ -331,6 +331,7 @@ type ValidationOutcome =
     fields: FieldDescription[];
     hasResultSet: boolean;
     validation: PlanValidation;
+    nativeRead: boolean;
   }
   | { ok: false; phase: "describe" | "plan"; error: unknown };
 
@@ -362,9 +363,9 @@ export async function validateAll(
       try {
         const d = await client.describe(query);
         try {
-          const classified = await classifyPlanValidation(query);
-          const validation = classified === "parse-only"
-            ? classified
+          const classified = await classifyStatement(query);
+          const validation = classified?.validation === "parse-only"
+            ? classified.validation
             : await client.plan(query, d.paramOids.length);
           results.set(fp, {
             ok: true,
@@ -372,6 +373,7 @@ export async function validateAll(
             fields: d.fields,
             hasResultSet: d.hasResultSet,
             validation,
+            nativeRead: validation === "planned" && d.hasResultSet && classified?.nativeRead === true,
           });
         } catch (error) {
           results.set(fp, { ok: false, phase: "plan", error });
@@ -460,6 +462,7 @@ export async function prepareOnce(
     paramNames: string[];
     hasResultSet: boolean;
     validation: PlanValidation;
+    nativeRead: boolean;
     nullableParamOverrides: number[];
     resultElementNonNullOverrides: string[];
   };
@@ -562,6 +565,7 @@ export async function prepareOnce(
         paramNames: toPrepare.get(fp)!.paramNames,
         hasResultSet: outcome.hasResultSet,
         validation: outcome.validation,
+        nativeRead: outcome.nativeRead,
         nullableParamOverrides: collectNullableParamOverrides(ss),
         resultElementNonNullOverrides: collectResultElementNonNullOverrides(ss),
       });
@@ -782,6 +786,7 @@ export async function prepareOnce(
       query: r.sites[0]!.query,
       ...(r.profile ? { profile: r.profile } : {}),
       validation: r.validation,
+      ...(r.nativeRead ? { nativeRead: true } : {}),
       ...siteUsage(r.sites),
       paramOids: r.paramOids.map(portableCacheOid),
       paramTypeIdentities: r.paramOids.map((oid) => {

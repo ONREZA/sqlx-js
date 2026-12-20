@@ -13,9 +13,11 @@ import {
   toPgError,
   TransactionTimeoutError,
   withResultDecodeQueryMetadata,
+  type OnQueryEvent,
   type OnQueryHook,
   type OnQueryHookError,
   type PgArrayParameter,
+  type PostgresDriver,
   type QueryExecutionOptions,
   type RuntimeClient,
   type RuntimeQueryRequest,
@@ -24,6 +26,7 @@ import {
 } from "./runtime";
 import {
   EXECUTE_KNOWN_PARAMS,
+  beginManagedTransaction,
   createPostgresClient,
   createPostgresSession as createDriverPostgresSession,
   queryDispatchedAt,
@@ -52,7 +55,7 @@ import type { TemporalApi } from "./temporal-api";
 import type { SqlxJson } from "./json-value";
 import { ConnectionLostError, parseDatabaseUrl, PgError } from "./pg/wire";
 import {
-  createTransactionRuntimeClient,
+  TransactionRuntimeClient,
   type PendingQuery,
   type TransactionState,
 } from "./postgres-transaction-runtime";
@@ -100,7 +103,7 @@ type OperationRecord = {
   startedAt: number;
   deadlineAt: number | undefined;
   phase: "bootstrap" | "execution";
-  bootstrapStarted: boolean;
+  bootstrapping: boolean;
   sent: boolean;
   pending?: PendingQuery;
   driver?: Promise<unknown>;
@@ -112,6 +115,11 @@ type OperationRecord = {
   abortListener?: () => void;
   transactionState?: TransactionState;
 };
+
+function wasDispatched(operation: OperationRecord): boolean {
+  if (operation.transactionState?.cancelAcquire) return false;
+  return operation.transactionState?.begin?.dispatched ?? operation.pending?.dispatched ?? operation.sent;
+}
 
 type PoolGeneration = {
   id: number;
@@ -177,6 +185,7 @@ function lifecycleErrorDetails(error: unknown): {
 }
 
 function queryTiming(startedAt: number, pending: PendingQuery | undefined): {
+  driver?: PostgresDriver;
   durationMs: number;
   preDispatchDurationMs?: number;
   acquireDurationMs?: number;
@@ -190,6 +199,7 @@ function queryTiming(startedAt: number, pending: PendingQuery | undefined): {
   const dispatchedAt = queryDispatchedAt(timing);
   return {
     durationMs,
+    ...(timing.driver ? { driver: timing.driver } : {}),
     preDispatchDurationMs: executionDurationMs !== undefined
       ? Math.max(0, durationMs - executionDurationMs)
       : dispatchedAt === undefined
@@ -218,6 +228,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
   private readonly profile?: DatabaseProfile;
   private readonly typeCodecs?: RuntimeTypeCodecs;
   private readonly descriptors?: PreparedRuntimeDescriptors;
+  private readonly driver: PostgresDriver;
   private readonly createPool: () => PostgresClient;
   private current: PoolGeneration;
   private generations = new Set<PoolGeneration>();
@@ -233,10 +244,18 @@ class ManagedPostgresRuntime implements RuntimeClient {
   private recycleCount = 0;
 
   constructor(
-    createPool: (temporal: TemporalPolicy) => PostgresClient,
+    createPool: (temporal: TemporalPolicy, driver: PostgresDriver) => PostgresClient,
     options: CreateSqlClientOptions,
   ) {
     const hasQueryDescriptors = Object.hasOwn(options, "queryDescriptors");
+    const { driver = "wire" } = options;
+    this.driver = driver;
+    if (this.driver !== "wire" && this.driver !== "bun") {
+      throw new Error('sqlx-js: driver must be "wire" or "bun"');
+    }
+    if (this.driver === "bun" && !hasQueryDescriptors) {
+      throw new Error('sqlx-js: driver "bun" requires queryDescriptors from sqlx-js prepare');
+    }
     if (options.execution === "adaptive" && hasQueryDescriptors) {
       throw new Error("sqlx-js: execution: \"adaptive\" cannot be combined with queryDescriptors");
     }
@@ -284,7 +303,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
     const temporal = this.descriptors?.temporal
       ?? configuredTemporal
       ?? resolveTemporalPolicy(undefined);
-    this.createPool = () => createPool(temporal);
+    this.createPool = () => createPool(temporal, this.driver);
     this.current = this.createGeneration();
   }
 
@@ -303,9 +322,11 @@ class ManagedPostgresRuntime implements RuntimeClient {
     return await this.executeRequest(request);
   }
 
-  private async executeRequest(request: RuntimeQueryRequest): Promise<RuntimeQueryResult> {
+  private async executeRequest(
+    request: RuntimeQueryRequest,
+    descriptor = this.descriptors?.queries.get(request.metadata.queryId),
+  ): Promise<RuntimeQueryResult> {
     const generation = this.acceptGeneration();
-    const descriptor = this.descriptors?.queries.get(request.metadata.queryId);
     const signal = validateOptionalAbortSignal(request.options?.signal);
     const timeoutMs = validateOptionalTimeout(
       request.options?.timeoutMs ?? this.operationTimeoutMs,
@@ -317,16 +338,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       const result = await Promise.race([work, operation.interruption.promise]);
       this.lastSuccessAt = Date.now();
       if (this.onQuery) {
-        this.notifyQuery({
-          ...request.metadata,
-          executionPath: request.params.length === 0
-            ? undefined
-            : descriptor ? "descriptor" : "adaptive",
-          query: request.observedQuery,
-          params: request.observedParams,
-          ...queryTiming(operation.startedAt, operation.pending),
-          rowCount: result.count ?? result.length,
-        });
+        this.notifyQuery(request, descriptor, operation.startedAt, operation.pending, { rowCount: result.count ?? result.length });
       }
       return result;
     } catch (cause) {
@@ -339,16 +351,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       }
       this.notifyOperationError(operation, error);
       if (this.onQuery) {
-        this.notifyQuery({
-          ...request.metadata,
-          executionPath: request.params.length === 0
-            ? undefined
-            : descriptor ? "descriptor" : "adaptive",
-          query: request.observedQuery,
-          params: request.observedParams,
-          ...queryTiming(operation.startedAt, operation.pending),
-          error,
-        });
+        this.notifyQuery(request, descriptor, operation.startedAt, operation.pending, { error });
       }
       throw error;
     } finally {
@@ -370,9 +373,9 @@ class ManagedPostgresRuntime implements RuntimeClient {
       interrupt: operation.interruption,
       nextSavepoint: 1,
     };
+    state.checkDeadline = () => this.checkTransactionState(state);
     operation.transactionState = state;
     let timeoutError: TransactionTimeoutError | undefined;
-    let abortError: QueryAbortedError | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abortListener: (() => void) | undefined;
     let expire: (() => void) | undefined;
@@ -400,7 +403,6 @@ class ManagedPostgresRuntime implements RuntimeClient {
       abortListener = () => {
         if (operation.interrupted || state.expired || !generation.active.has(operation.id)) return;
         const error = new QueryAbortedError(this.interruptionDetails(operation), signal.reason);
-        abortError = error;
         operation.interrupted = error;
         state.expired = error;
         this.cancelTransaction(state);
@@ -437,21 +439,13 @@ class ManagedPostgresRuntime implements RuntimeClient {
     } catch (cause) {
       const error = operation.interrupted ?? toPgError(cause) ?? cause;
       this.notifyOperationError(operation, error);
-      if (error === timeoutError) {
-        const rolledBack = await settlesWith(begin, timeoutError, this.cancelGraceMs);
-        if (rolledBack) throw new TransactionTimeoutError(timeoutMs!, "rolled_back", generation.id);
-        this.poisonGeneration(generation, operation, timeoutError!);
-        throw timeoutError!;
-      }
-      if (error === abortError) {
-        const cleaned = await settlesWith(begin, abortError, this.cancelGraceMs);
-        if (!cleaned) this.poisonGeneration(generation, operation, abortError!);
-        throw abortError!;
-      }
-      if (error instanceof QueryTimeoutError || error instanceof QueryAbortedError) {
-        const cleaned = await settlesWith(begin, error, this.cancelGraceMs);
-        if (!cleaned) this.poisonGeneration(generation, operation, error);
-        throw error;
+      if (error instanceof TransactionTimeoutError || error instanceof QueryTimeoutError
+        || error instanceof QueryAbortedError || error instanceof ConnectionLostError) {
+        const cleaned = await waitAtMost(begin, this.cancelGraceMs, error);
+        if (!cleaned) this.poisonGeneration(generation, operation, error, 0);
+        else if (timeoutError && error === timeoutError) {
+          throw new TransactionTimeoutError(timeoutError.timeoutMs, "rolled_back", generation.id);
+        }
       }
       throw error;
     } finally {
@@ -497,7 +491,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       observedParams: [],
       metadata: { queryId: queryId("SELECT 1"), queryName: "sqlx-js.ping" },
       options: { timeoutMs },
-    });
+    }, this.driver === "bun" ? { params: [], nativeRead: true } : undefined);
   }
 
   snapshot(): ClientSnapshot {
@@ -562,7 +556,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       startedAt,
       deadlineAt: timeoutMs === undefined ? undefined : startedAt + timeoutMs,
       phase: "bootstrap",
-      bootstrapStarted: false,
+      bootstrapping: false,
       sent: false,
       driverSettled: false,
       interruption: deferred<never>(),
@@ -613,16 +607,8 @@ class ManagedPostgresRuntime implements RuntimeClient {
     operation.phase = "execution";
     const params = this.encodeParams(generation.pool, request.params);
     this.checkOperation(operation);
-    const pending = descriptor
-      ? this.pendingDescriptorQuery(
-        generation,
-        generation.pool,
-        request.metadata.queryId,
-        request.query,
-        descriptor,
-        params,
-      )
-      : generation.pool.unsafe(request.query, params as never[]) as unknown as PendingQuery;
+    const pending = this.pendingQuery(generation, generation.pool, request, descriptor, params);
+    if (operation.deadlineAt !== undefined) pending.checkBeforeDispatch = () => this.checkOperation(operation);
     this.checkOperation(operation);
     operation.pending = pending;
     operation.sent = true;
@@ -648,16 +634,9 @@ class ManagedPostgresRuntime implements RuntimeClient {
     this.checkTransactionOperation(operation, state);
     operation.phase = "execution";
     operation.sent = true;
-    const driver = generation.pool.begin(async (tx) => {
-      if (state.expired) throw state.expired;
-      const scoped = createTransactionRuntimeClient(this, generation, tx, state);
-      try {
-        return await Promise.race([fn(scoped), state.interrupt.promise]);
-      } finally {
-        scoped.finish();
-        await scoped.settle();
-      }
-    }) as Promise<R>;
+    const driver = beginManagedTransaction(generation.pool, state, tx =>
+      new TransactionRuntimeClient(this, generation, tx, state).run(fn)
+    );
     operation.driver = driver;
     try {
       return await driver;
@@ -688,7 +667,8 @@ class ManagedPostgresRuntime implements RuntimeClient {
     let abortListener: (() => void) | undefined;
     let abortListenerActive = true;
     let expire: (() => void) | undefined;
-    let sent = false;
+    let pending: PendingQuery | undefined;
+    const sent = () => pending?.dispatched ?? !!pending;
     const interrupt = (error: Error) => {
       if (state.expired) return;
       state.expired = error;
@@ -700,7 +680,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
         if (state.expired) return;
         const error = new QueryTimeoutError(timeoutMs, {
           phase: "execution",
-          outcome: sent ? "unknown" : "not_sent",
+          outcome: sent() ? "unknown" : "not_sent",
           queryId: request.metadata.queryId,
           generation: generation.id,
         });
@@ -712,7 +692,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
           durationMs: performance.now() - startedAt,
           timeoutMs,
           phase: "execution",
-          outcome: sent ? "unknown" : "not_sent",
+          outcome: sent() ? "unknown" : "not_sent",
         });
         interrupt(error);
       };
@@ -725,7 +705,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
         if (!abortListenerActive) return;
         interrupt(new QueryAbortedError({
           phase: "execution",
-          outcome: sent ? "unknown" : "not_sent",
+          outcome: sent() ? "unknown" : "not_sent",
           queryId: request.metadata.queryId,
           generation: generation.id,
         }, signal.reason));
@@ -740,54 +720,28 @@ class ManagedPostgresRuntime implements RuntimeClient {
         throw error;
       }
     }
-    let pending: PendingQuery | undefined;
+    const checkDeadline = () => {
+      this.checkTransactionState(state);
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt) expire?.();
+      if (state.expired) throw state.expired;
+    };
     try {
       const params = this.encodeParams(generation.pool, request.params);
-      this.checkTransactionState(state);
-      if (deadlineAt !== undefined && performance.now() >= deadlineAt && !state.expired) {
-        expire?.();
-      }
-      if (state.expired) throw state.expired;
-      pending = descriptor
-        ? this.pendingDescriptorQuery(
-          generation,
-          client,
-          request.metadata.queryId,
-          request.query,
-          descriptor,
-          params,
-        )
-        : client.unsafe(request.query, params as never[]) as unknown as PendingQuery;
-      this.checkTransactionState(state);
-      if (deadlineAt !== undefined && performance.now() >= deadlineAt && !state.expired) {
-        expire?.();
-      }
-      if (state.expired) throw state.expired;
+      checkDeadline();
+      pending = this.pendingQuery(generation, client, request, descriptor, params);
+      pending.checkBeforeDispatch = checkDeadline;
+      checkDeadline();
       state.pending.add(pending);
-      sent = true;
       pending.execute?.();
       const driver = Promise.resolve(pending);
       let result: RuntimeQueryResult;
       try {
         result = await Promise.race([driver, state.interrupt.promise]) as RuntimeQueryResult;
       } finally {
-        this.checkTransactionState(state);
-        if (deadlineAt !== undefined && performance.now() >= deadlineAt && !state.expired) {
-          expire?.();
-        }
-        if (state.expired) throw state.expired;
+        checkDeadline();
       }
       if (this.onQuery) {
-        this.notifyQuery({
-          ...request.metadata,
-          executionPath: request.params.length === 0
-            ? undefined
-            : descriptor ? "descriptor" : "adaptive",
-          query: request.observedQuery,
-          params: request.observedParams,
-          ...queryTiming(startedAt, pending),
-          rowCount: result.count ?? result.length,
-        });
+        this.notifyQuery(request, descriptor, startedAt, pending, { rowCount: result.count ?? result.length });
       }
       return result;
     } catch (cause) {
@@ -806,20 +760,11 @@ class ManagedPostgresRuntime implements RuntimeClient {
         generation.id,
         startedAt,
         "execution",
-        sent,
+        sent(),
         error,
       );
       if (this.onQuery) {
-        this.notifyQuery({
-          ...request.metadata,
-          executionPath: request.params.length === 0
-            ? undefined
-            : descriptor ? "descriptor" : "adaptive",
-          query: request.observedQuery,
-          params: request.observedParams,
-          ...queryTiming(startedAt, pending),
-          error,
-        });
+        this.notifyQuery(request, descriptor, startedAt, pending, { error });
       }
       throw error;
     } finally {
@@ -838,7 +783,8 @@ class ManagedPostgresRuntime implements RuntimeClient {
     this.checkTransactionState(state);
     let pending: PendingQuery | undefined;
     try {
-      pending = client.unsafe(query, []) as unknown as PendingQuery;
+      pending = client.unsafe(query, []);
+      pending.checkBeforeDispatch = state.checkDeadline;
       state.pending.add(pending);
       pending.execute?.();
       await Promise.race([Promise.resolve(pending), state.interrupt.promise]);
@@ -868,11 +814,13 @@ class ManagedPostgresRuntime implements RuntimeClient {
     try {
       const pending = generation.registry.ready();
       if (pending) {
-        operation.bootstrapStarted = true;
+        operation.bootstrapping = true;
         await pending;
       }
     } catch (error) {
       throw toPgError(error) ?? error;
+    } finally {
+      operation.bootstrapping = false;
     }
     if (checkDeadline) this.checkOperation(operation);
   }
@@ -904,6 +852,10 @@ class ManagedPostgresRuntime implements RuntimeClient {
     this.lastTimeoutAt = Date.now();
     this.notifyTimeout(operation, timeoutMs);
     operation.interruption.reject(error);
+    if (!operation.bootstrapping && !wasDispatched(operation)) {
+      this.cancelPending(operation.pending);
+      return;
+    }
     this.poisonGeneration(operation.generation, operation, error);
   }
 
@@ -913,7 +865,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
     operation.interrupted = error;
     this.cancelPending(operation.pending);
     operation.interruption.reject(error);
-    if (operation.bootstrapStarted && !operation.sent) {
+    if (operation.bootstrapping) {
       this.poisonGeneration(operation.generation, operation, error);
       return;
     }
@@ -924,19 +876,24 @@ class ManagedPostgresRuntime implements RuntimeClient {
 
   private async recycleIfDriverStalls(operation: OperationRecord, cause: Error): Promise<void> {
     await waitAtMost(operation.driver!, this.cancelGraceMs);
-    if (!operation.driverSettled) this.poisonGeneration(operation.generation, operation, cause);
+    if (!operation.driverSettled) this.poisonGeneration(operation.generation, operation, cause, 0);
   }
 
   private interruptionDetails(operation: OperationRecord) {
     return {
       phase: operation.phase,
-      outcome: operation.sent ? "unknown" as const : "not_sent" as const,
+      outcome: wasDispatched(operation) ? "unknown" as const : "not_sent" as const,
       queryId: operation.metadata.queryId,
       generation: operation.generation.id,
     };
   }
 
-  private poisonGeneration(generation: PoolGeneration, trigger: OperationRecord, cause: Error): void {
+  private poisonGeneration(
+    generation: PoolGeneration,
+    trigger: OperationRecord,
+    cause: Error,
+    graceMs = this.cancelGraceMs,
+  ): void {
     if (generation.state !== "healthy") return;
     generation.state = "poisoned";
     if (this.shutdownStarted) {
@@ -954,7 +911,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       this.cancelPending(operation.pending);
       if (operation === trigger || operation.interrupted) continue;
       const error = new GenerationRecycledError({
-        outcome: operation.sent ? "unknown" : "not_sent",
+        outcome: wasDispatched(operation) ? "unknown" : "not_sent",
         queryId: operation.metadata.queryId,
         generation: generation.id,
       }, cause);
@@ -971,11 +928,11 @@ class ManagedPostgresRuntime implements RuntimeClient {
     } catch (error) {
       this.transition("failed", generation.id, error);
       generation.state = "retiring";
-      generation.recycle = this.retireGeneration(generation).catch(() => {});
+      generation.recycle = this.retireGeneration(generation, graceMs).catch(() => {});
       return;
     }
     generation.state = "retiring";
-    generation.recycle = this.retireGeneration(generation).then(
+    generation.recycle = this.retireGeneration(generation, graceMs).then(
       () => {
         if (this.recoveryEpoch === epoch && this.state === "recycling") {
           this.transition("healthy", replacement.id);
@@ -999,16 +956,18 @@ class ManagedPostgresRuntime implements RuntimeClient {
     }).catch(() => {});
   }
 
-  private async retireGeneration(generation: PoolGeneration): Promise<void> {
+  private async retireGeneration(generation: PoolGeneration, graceMs: number): Promise<void> {
     const pending = [...generation.driverPending];
-    if (pending.length > 0) {
-      await waitAtMost(Promise.allSettled(pending), this.cancelGraceMs);
+    if (pending.length > 0 && graceMs > 0) {
+      await waitAtMost(Promise.allSettled(pending), graceMs);
     }
     await generation.pool.end();
     this.generations.delete(generation);
   }
 
   private cancelTransaction(state: TransactionState): void {
+    state.cancelAcquire?.(state.expired);
+    if (state.begin && !state.begin.dispatched) this.cancelPending(state.begin);
     for (const pending of state.pending) this.cancelPending(pending);
   }
 
@@ -1024,10 +983,8 @@ class ManagedPostgresRuntime implements RuntimeClient {
   private interruptOperation(operation: OperationRecord, error: Error): void {
     operation.interrupted = error;
     if (operation.transactionState) {
+      operation.transactionState.expired ??= error;
       this.cancelTransaction(operation.transactionState);
-      if (!operation.transactionState.expired) {
-        operation.transactionState.expired = error;
-      }
     }
     operation.interruption.reject(error);
   }
@@ -1044,14 +1001,15 @@ class ManagedPostgresRuntime implements RuntimeClient {
     return params.length === 0 ? params : params.map((param) => this.encodeParam(client, param));
   }
 
-  private pendingDescriptorQuery(
+  private pendingQuery(
     generation: PoolGeneration,
     client: PostgresQueryClient,
-    queryId: string,
-    query: string,
-    descriptor: RuntimeQueryDescriptor,
+    request: RuntimeQueryRequest,
+    descriptor: RuntimeQueryDescriptor | undefined,
     params: unknown[],
   ): PendingQuery {
+    const { query, metadata: { queryId } } = request;
+    if (!descriptor) return client.unsafe(query, params);
     if (descriptor.params.length !== params.length) {
       throw new Error(
         `sqlx-js: runtime descriptor ${queryId} expects `
@@ -1064,7 +1022,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
     }
     const parameterOids = descriptor.params.map((type) =>
       typeof type === "number" ? type : generation.registry.descriptorOid(type));
-    return executeKnown.call(client, query, parameterOids, params) as unknown as PendingQuery;
+    return executeKnown.call(client, query, parameterOids, params, descriptor.nativeRead);
   }
 
   private encodeParam(client: PostgresClient, param: unknown): unknown {
@@ -1093,7 +1051,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       durationMs: performance.now() - operation.startedAt,
       timeoutMs,
       phase: operation.phase,
-      outcome: operation.sent ? "unknown" : "not_sent",
+      outcome: wasDispatched(operation) ? "unknown" : "not_sent",
     });
   }
 
@@ -1103,7 +1061,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       operation.generation.id,
       operation.startedAt,
       operation.phase,
-      operation.sent,
+      wasDispatched(operation),
       error,
     );
   }
@@ -1127,8 +1085,21 @@ class ManagedPostgresRuntime implements RuntimeClient {
     });
   }
 
-  private notifyQuery(event: Parameters<OnQueryHook>[0]): void {
-    const profiled = this.profileEvent(event);
+  private notifyQuery(
+    request: RuntimeQueryRequest,
+    descriptor: RuntimeQueryDescriptor | undefined,
+    startedAt: number,
+    pending: PendingQuery | undefined,
+    outcome: { rowCount: number } | { error: unknown },
+  ): void {
+    const profiled = this.profileEvent<OnQueryEvent>({
+      ...request.metadata,
+      executionPath: request.params.length === 0 ? undefined : descriptor ? "descriptor" : "adaptive",
+      query: request.observedQuery,
+      params: request.observedParams,
+      ...queryTiming(startedAt, pending),
+      ...outcome,
+    });
     try {
       const pending = this.onQuery?.(profiled);
       if (pending) void pending.catch((error) => this.notifyQueryError(error, profiled));
@@ -1264,36 +1235,16 @@ function detachAbortListener(
   } catch {}
 }
 
-async function waitAtMost(promise: PromiseLike<unknown>, timeoutMs: number): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    let complete = false;
-    const finish = (settled: boolean) => {
-      if (complete) return;
-      complete = true;
+function waitAtMost(promise: PromiseLike<unknown>, timeoutMs: number, expectedRejection?: Error): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const finish = (matched: boolean) => {
       clearTimeout(timer);
-      resolve(settled);
+      resolve(matched);
     };
-    const timer = setTimeout(() => finish(false), timeoutMs);
     void Promise.resolve(promise).then(
-      () => finish(true),
-      () => finish(true),
-    );
-  });
-}
-
-async function settlesWith(promise: Promise<unknown>, expected: unknown, timeoutMs: number): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    let complete = false;
-    const finish = (result: boolean) => {
-      if (complete) return;
-      complete = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    void promise.then(
-      () => finish(false),
-      (error) => finish(error === expected),
+      () => finish(expectedRejection === undefined),
+      (error) => finish(expectedRejection === undefined || error === expectedRejection),
     );
   });
 }
@@ -1320,7 +1271,7 @@ function createManagedClient(url: string | undefined, options: CreateSqlClientOp
   const connection = parseDatabaseUrl(normalizeRuntimeDatabaseUrl(url));
   const clientOptions = profileClientOptions(url, options, connection);
   return new ManagedPostgresRuntime(
-    (temporal) => createPostgresClient(connection, { ...clientOptions, temporal }),
+    (temporal, driver) => createPostgresClient(connection, { ...clientOptions, temporal }, driver),
     options,
   );
 }
@@ -1342,7 +1293,7 @@ export function createSqlClient(url = process.env.DATABASE_URL, options: CreateS
 
 export const _internal = {
   createManagedClient(
-    createPool: (temporal: TemporalPolicy) => PostgresClient,
+    createPool: (temporal: TemporalPolicy, driver: PostgresDriver) => PostgresClient,
     options: CreateSqlClientOptions = {},
   ) {
     return managedClientApi(new ManagedPostgresRuntime(createPool, options));

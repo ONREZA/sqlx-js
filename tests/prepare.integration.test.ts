@@ -26,6 +26,7 @@ import {
 import { canonicalJsonNumberBytes, JSON_NUMBER_LIMITS } from "../src/json-number";
 import { introspectErrorCatalog } from "../src/error-catalog";
 
+// Keep live prepare cases together so their shared schema, CLI fixtures and teardown run in order.
 const repoRoot = resolve(import.meta.dir, "..");
 const tmp = mkdtempSync(join(tmpdir(), "sqlx-js-integration-"));
 const IMAGE = process.env.SQLX_JS_PG_IMAGE ?? "pgvector/pgvector:pg17";
@@ -494,7 +495,7 @@ if (!haveIntegrationDatabase) {
       });
       expect(descriptors.queries[
         fingerprint("SELECT $1::timestamptz AS value, $2::timestamptz[] AS values")
-      ]).toEqual({ params: [1184, 1185] });
+      ]).toEqual({ params: [1184, 1185], nativeRead: true });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -938,6 +939,7 @@ ORDER BY input.ordinality
       const descriptorPath = join(tmp, ".sqlx-js", "runtime-descriptors.json");
       const descriptors = JSON.parse(readFileSync(descriptorPath, "utf8")) as RuntimeQueryDescriptors;
       expect(descriptors.queries[fingerprint("SELECT $value::int4 AS value")]).toEqual({
+        nativeRead: true,
         params: [23],
       });
       expect(Object.values(descriptors.types)).toContainEqual({
@@ -945,17 +947,25 @@ ORDER BY input.ordinality
         name: "tmp_runtime_descriptor_status",
       });
 
-      const runtime = createRuntimeSqlClient(dbUrl, { queryDescriptors: descriptors });
-      try {
-        expect(await runtime.unsafe("SELECT $value::int4 AS value", { value: 42 })).toEqual([
-          { value: 42 },
-        ]);
-        expect(await runtime.unsafe(
-          "SELECT $1::tmp_runtime_descriptor_status AS value",
-          "ready",
-        )).toEqual([{ value: "ready" }]);
-      } finally {
-        await runtime.close();
+      for (const driver of ["wire", "bun"] as const) {
+        const events: OnQueryEvent[] = [];
+        const runtime = createRuntimeSqlClient(dbUrl, {
+          driver,
+          queryDescriptors: descriptors,
+          onQuery: event => { events.push(event); },
+        });
+        try {
+          expect(await runtime.unsafe("SELECT $value::int4 AS value", { value: 42 })).toEqual([
+            { value: 42 },
+          ]);
+          expect(await runtime.unsafe(
+            "SELECT $1::tmp_runtime_descriptor_status AS value",
+            "ready",
+          )).toEqual([{ value: "ready" }]);
+          expect(events.map(event => event.driver)).toEqual([driver, driver]);
+        } finally {
+          await runtime.close();
+        }
       }
       expect(prepare(["--check"]).code).toBe(0);
       expect(prepare(["--offline"]).code).toBe(0);
@@ -3187,22 +3197,30 @@ export default {
     expect(r.stdout).toContain("shadow: dropped");
   });
 
-  test("migrate run resets pg_dump session state before later migrations", () => {
+  test("migrate run resets pg_dump session state before later migrations", async () => {
     const root = isolatedRoot("migrate-session-reset");
-    writeRootFile(root, "migrations/0201_baseline.up.sql",
-      "SELECT pg_catalog.set_config('search_path', '', false);\n" +
-      "CREATE TABLE public.tmp_migrate_session_reset_users (id BIGSERIAL PRIMARY KEY);\n",
+    const shadowDatabaseUrl = await createShadowDatabase(
+      `sqlx_js_session_reset_${process.pid}_${Date.now().toString(36)}`,
     );
-    writeRootFile(root, "migrations/0202_add_name.up.sql",
-      "ALTER TABLE tmp_migrate_session_reset_users ADD COLUMN name TEXT;\n",
-    );
+    try {
+      writeRootFile(root, "migrations/0201_baseline.up.sql",
+        "SELECT pg_catalog.set_config('search_path', '', false);\n" +
+        "CREATE TABLE public.tmp_migrate_session_reset_users (id BIGSERIAL PRIMARY KEY);\n",
+      );
+      writeRootFile(root, "migrations/0202_add_name.up.sql",
+        "ALTER TABLE tmp_migrate_session_reset_users ADD COLUMN name TEXT;\n",
+      );
 
-    const r = migrateCommand(["run"], root);
+      const r = migrateCommand(["run"], root, shadowDatabaseUrl);
 
-    expect(r.code).toBe(0);
-    expect(r.stderr).toBe("");
-    expect(r.stdout).toContain("applying 201_baseline");
-    expect(r.stdout).toContain("applying 202_add_name");
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toContain("applying 201_baseline");
+      expect(r.stdout).toContain("applying 202_add_name");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      await dropDatabase(shadowDatabaseUrl);
+    }
   });
 
   test("migrate revert --dry-run isolates an already-used shadow database", async () => {
@@ -3223,15 +3241,22 @@ export default {
       "ALTER TABLE tmp_revert_dry_run_reused_shadow_users DROP COLUMN email;\n",
     );
 
-    const shadowDatabaseUrl = await createShadowDatabase("sqlx_js_reused_shadow");
-    const applied = migrateCommand(["run"], root, shadowDatabaseUrl);
-    expect(applied.code).toBe(0);
+    const shadowDatabaseUrl = await createShadowDatabase(
+      `sqlx_js_reused_shadow_${process.pid}_${Date.now().toString(36)}`,
+    );
+    try {
+      const applied = migrateCommand(["run"], root, shadowDatabaseUrl);
+      expect(applied.code).toBe(0);
 
-    const r = migrateCommand(["revert", "--dry-run", "--shadow-url", shadowDatabaseUrl], root);
+      const r = migrateCommand(["revert", "--dry-run", "--shadow-url", shadowDatabaseUrl], root);
 
-    expect(r.code).toBe(0);
-    expect(r.stderr).toBe("");
-    expect(r.stdout).toContain("revert dry-run: 0212_add_email restores schema");
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toContain("revert dry-run: 0212_add_email restores schema");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      await dropDatabase(shadowDatabaseUrl);
+    }
   });
 
   test("verify uses built-in migrations in a shadow database", () => {

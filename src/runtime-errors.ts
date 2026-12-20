@@ -188,7 +188,10 @@ export function toPgError(error: unknown): PgError | null {
   if (error instanceof PgError) return error;
   if (error === null || typeof error !== "object") return null;
   const value = error as Record<string, unknown>;
-  const code = typeof value.code === "string" ? value.code : undefined;
+  const code = value.name === "PostgresError" && typeof value.errno === "string" && SQLSTATE_PATTERN.test(value.errno)
+    ? value.errno
+    : typeof value.code === "string" ? value.code : undefined;
+  if (code?.startsWith("ERR_POSTGRES_")) return null;
   const severity = firstString(value.severity, value.severity_local);
   const isDatabaseError = value.name === "PostgresError"
     || (code !== undefined && SQLSTATE_PATTERN.test(code) && severity !== undefined);

@@ -461,7 +461,7 @@ async function performSslHandshake(
 // the next call begins. Issue calls strictly sequentially per instance.
 type Waiter = { resolve: (msg: ServerMessage) => void; reject: (err: Error) => void };
 type ActiveRows = {
-  fields: FieldDescription[];
+  fields: FieldDescription[] | undefined;
   consume(payload: Uint8Array): void;
   pending: Uint8Array[];
   failed: boolean;
@@ -477,7 +477,7 @@ export class PgClient {
   private readonly consumeDataRow = (payload: Uint8Array) => {
     const activeRows = this.activeRows;
     if (!activeRows) return;
-    if (activeRows.fields.length === 0) {
+    if (activeRows.fields === undefined) {
       activeRows.pending.push(payload);
       return;
     }
@@ -659,7 +659,7 @@ export class PgClient {
   }
 
   private flushDataRows(activeRows: ActiveRows): void {
-    if (activeRows.fields.length === 0) return;
+    if (activeRows.fields === undefined) return;
     for (const payload of activeRows.pending) {
       this.materializeDataRow(activeRows, payload);
     }
@@ -1072,11 +1072,11 @@ export class PgClient {
     );
     const rows: Row[] = [];
     const activeRows: ActiveRows = {
-      fields: initialFields ?? [],
+      fields: initialFields,
       consume: (payload) => {
         rows.push(
           materializeRow
-            ? materializeRow(payload, activeRows.fields)
+            ? materializeRow(payload, activeRows.fields!)
             : parseDataRow(payload) as Row,
         );
       },
@@ -1108,7 +1108,7 @@ export class PgClient {
     if (activeRows.failed) throw activeRows.error;
     return {
       rows,
-      fields: activeRows.fields,
+      fields: activeRows.fields ?? [],
       tag,
     };
   }

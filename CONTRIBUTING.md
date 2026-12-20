@@ -67,10 +67,14 @@ appropriate to the change:
 
 ```bash
 bun run test:typecheck
+bun run test:bun
 bun test tests --timeout 120000
 bun run test:example
 bun run test:runtime-boundary
 ```
+
+Set `SQLX_JS_TEST_DATABASE_URL` to an isolated PostgreSQL 16+ test database for
+the Bun.SQL integration cases.
 
 The integration suite starts PostgreSQL with Testcontainers and skips only when
 Docker is unavailable. Runtime or packaging changes should also run:

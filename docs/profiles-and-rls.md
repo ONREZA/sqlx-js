@@ -226,7 +226,7 @@ const db = createSqlClient(process.env.DATABASE_URL, {
 });
 ```
 
-The `onQuery` hook is the integration point for metrics, tracing, and slow-query logging — sqlx-js does not log queries itself. `queryId` is the stable prepare/cache fingerprint and is suitable for metric labels; `queryName` is present for named `defineQuery` calls. For parameterized queries, managed PostgreSQL clients add `executionPath` as `descriptor` for a prepared-descriptor hit or `adaptive` when parameter types are described at runtime. Parameterless queries already use one write and leave the field undefined. It is produced only for observers and does not enable hot-path counters. Profiled managed clients also attach the stable `profile` name and PostgreSQL `role` to query and lifecycle events, including events emitted by replacement pool generations. Both hooks are non-blocking observers: synchronous throws and asynchronous rejections preserve the database result/error and are passed to the corresponding hook-error callback. The query event preserves source-level parameters for direct queries (including the named-parameter object); mapped definitions report the mapper output rather than their application input. Parameters may contain personal or sensitive data — don't log them blindly; redact or omit `params` in shared sinks. Database errors are normalized to `PgError`; transport and non-database errors pass through unchanged.
+The `onQuery` hook is the integration point for metrics, tracing, and slow-query logging — sqlx-js does not log queries itself. `queryId` is the stable prepare/cache fingerprint and is suitable for metric labels; `queryName` is present for named `defineQuery` calls. For parameterized queries, managed PostgreSQL clients add `executionPath` as `descriptor` for a prepared-descriptor hit or `adaptive` when parameter types are described at runtime. Parameterless queries leave that field undefined. The optional `driver` field identifies the selected transport as `wire` or `bun`. It is produced only for observers and does not enable hot-path counters. Profiled managed clients also attach the stable `profile` name and PostgreSQL `role` to query and lifecycle events, including events emitted by replacement pool generations. Both hooks are non-blocking observers: synchronous throws and asynchronous rejections preserve the database result/error and are passed to the corresponding hook-error callback. The query event preserves source-level parameters for direct queries (including the named-parameter object); mapped definitions report the mapper output rather than their application input. Parameters may contain personal or sensitive data — don't log them blindly; redact or omit `params` in shared sinks. Database errors are normalized to `PgError`; transport and non-database errors pass through unchanged.
 
 `durationMs` remains the end-to-end operation duration. Integrated managed
 clients also report `preDispatchDurationMs` for bootstrap, encoding, and
@@ -247,14 +247,19 @@ and code, while PostgreSQL errors additionally preserve SQLSTATE and severity.
 The server message is omitted because PostgreSQL may include parameter values in it.
 It never includes a connection URL, credentials, SQL parameters, or certificate
 objects. `query-timeout` reports the stable ID,
-generation, phase, and outcome while the managed runtime cancels the query and
-retires the poisoned generation. `state-change` reports `healthy`,
+generation, phase, and outcome. A root query that expires while waiting for
+a slot or encoding known parameters reports `not_sent` and leaves other
+operations running. A timeout during shared codec bootstrap or after dispatch
+retires the generation. Adaptive execution sends Parse and Describe before
+encoding parameters, so a timeout during that step reports `unknown`. `state-change` reports `healthy`,
 `poisoned`, `recycling`, `failed`, `closing`, and `closed` transitions.
 
 `db.snapshot()` synchronously returns `{ generation, state, activeOperations, lastSuccessAt, lastTimeoutAt, recycleCount }`. `db.ready({ timeoutMs })` bounds codec discovery. `db.ping({ timeoutMs })` performs `SELECT 1` through the same bootstrap, deadline, pool, and observer path as application SQL.
 
 `db.close({ graceMs, forceAfterMs })` is terminal for that scoped client: admission stops immediately, active operations receive the grace window, and remaining promises plus pools are forcibly terminated within the total `forceAfterMs` bound. Repeated calls share the same close promise.
 
+The wire driver waits for a pending PostgreSQL cancellation request to
+finish before reusing the backend. A failed cancellation closes that connection.
 `query.cancel()` is best-effort. Once a user statement has been sent to
 PostgreSQL, a timeout is always reported as `outcome: "unknown"`: the statement
 may have completed, so sqlx-js never retries it automatically. All active

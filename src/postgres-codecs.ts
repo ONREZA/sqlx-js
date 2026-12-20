@@ -1,3 +1,4 @@
+import { EXECUTE_KNOWN_PARAMS, type KnownParamsQueryClient } from "./pg/driver-query";
 import {
   encodePgArrayLiteral,
   encodePgArrayLiteralElements,
@@ -18,7 +19,7 @@ type ParsedCodecOptions = {
 };
 
 type ValuesQuery = PromiseLike<unknown[][]>;
-type CodecClient = {
+type CodecClient = Partial<KnownParamsQueryClient> & {
   options: ParsedCodecOptions;
   unsafe: (query: string, params?: unknown[]) => { values: () => ValuesQuery };
 };
@@ -272,18 +273,23 @@ export class PostgresTypeRegistry {
     return builtin ? { codec: builtin, user: false } : undefined;
   }
 
+  private readCatalog(query: string): ValuesQuery {
+    const read = this.client[EXECUTE_KNOWN_PARAMS];
+    return (read ? read.call(this.client, query, [], [], true) : this.client.unsafe(query, [])).values();
+  }
+
   private async install(): Promise<void> {
     if (this.descriptorTypes.length > 0) {
       const requested = this.descriptorTypes
         .map((type) => `(n.nspname = ${sqlLiteral(type.schema)} AND t.typname = ${sqlLiteral(type.name)})`)
         .join(" OR ");
-      const rows = await this.client.unsafe(`
+      const rows = await this.readCatalog(`
         SELECT n.nspname, t.typname, t.oid::int8
         FROM pg_catalog.pg_type t
         JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
         WHERE ${requested}
         ORDER BY n.nspname, t.typname
-      `, []).values();
+      `);
       const resolved = new Map(rows.map((row) => [
         JSON.stringify([String(row[0]), String(row[1])]),
         numberValue(row[2]),
@@ -304,7 +310,7 @@ export class PostgresTypeRegistry {
       .filter(Boolean));
     const requested = [...requestedNames].map(sqlLiteral).join(", ");
     const filter = requested ? `OR t.typname IN (${requested})` : "";
-    const typeRows = await this.client.unsafe(`
+    const typeRows = await this.readCatalog(`
       SELECT n.nspname, t.typname, t.oid::int8, t.typarray::int8,
              t.typtype::text, t.typbasetype::int8, t.typrelid::int8
       FROM pg_catalog.pg_type t
@@ -315,7 +321,7 @@ export class PostgresTypeRegistry {
         AND n.nspname NOT LIKE 'pg_temp_%'
         AND (t.typtype IN ('e', 'd', 'c') ${filter})
       ORDER BY n.nspname, t.typname
-    `, []).values();
+    `);
     const types: TypeRow[] = typeRows.map((row) => ({
       schema: String(row[0]),
       name: String(row[1]),
@@ -348,14 +354,14 @@ export class PostgresTypeRegistry {
       .map((type) => type.relationOid);
     const fieldsByRelation = new Map<number, CompositeField[]>();
     if (relationOids.length > 0) {
-      const fieldRows = await this.client.unsafe(`
+      const fieldRows = await this.readCatalog(`
         SELECT attrelid::int8, attname, atttypid::int8
         FROM pg_catalog.pg_attribute
         WHERE attrelid IN (${relationOids.join(", ")})
           AND attnum > 0
           AND NOT attisdropped
         ORDER BY attrelid, attnum
-      `, []).values();
+      `);
       for (const row of fieldRows) {
         const relationOid = numberValue(row[0]);
         const fields = fieldsByRelation.get(relationOid) ?? [];
