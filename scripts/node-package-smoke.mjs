@@ -236,9 +236,13 @@ try {
       const runtimeUrl = new URL(process.env.DATABASE_URL);
       runtimeUrl.searchParams.set("schema", "public");
       const descriptorQuery = "SELECT $1::int4 AS descriptor_value";
+      const native = process.argv[2] === "bun";
+      if (!process.versions.bun) {
+        assert.throws(() => createSqlClient(runtimeUrl.toString(), { driver: "bun" }), /requires Bun/);
+      }
       db = createSqlClient(runtimeUrl.toString(), {
         max: 1,
-        keepAliveMs: 0,
+        ...(native ? { driver: "bun" } : { keepAliveMs: 0 }),
         temporalApi: Temporal,
         onQuery: (event) => events.push(event),
         sqlFiles: { "queries/embedded.sql": "SELECT 9::int4 AS value" },
@@ -263,6 +267,7 @@ try {
         await requestSql.with({ timeoutMs: 5000 }).one(descriptorQuery, 42),
         { descriptor_value: 42 },
       );
+      assert.equal(events.at(-1).driver, native ? "bun" : "wire");
       await db.ping({ timeoutMs: 5000 });
       assert.equal(db.snapshot().state, "healthy");
       const bytes = new Uint8Array([0x00, 0x5c, 0x7f, 0xff]);
@@ -359,6 +364,7 @@ try {
   `);
   process.stdout.write(`node ${run("node", ["app.mjs"], temp)}`);
   process.stdout.write(`bun ${run("bun", ["app.mjs"], temp)}`);
+  process.stdout.write(`bun native ${run("bun", ["app.mjs", "bun"], temp)}`);
   writeFileSync(join(temp, "idle-exit.mjs"), `
     import { Temporal as PolyfillTemporal } from "temporal-polyfill";
     import { createClient } from "@onreza/sqlx-js";
@@ -474,8 +480,8 @@ try {
   ].join("\n"));
   for (const packages of [
     ["typescript@>=6 <7"],
-    ["typescript@^7.0.2", "@typescript/typescript6@^6.0.2"],
-    ["typescript@7.1.1-rc", "@typescript/typescript6@^6.0.2"],
+    ["typescript@7.0.2", "@typescript/typescript6@^6.0.2"],
+    ["typescript@7.1.2", "@typescript/typescript6@^6.0.2"],
   ]) {
     run("npm", ["install", ...packages, "--ignore-scripts", "--no-package-lock", "--no-audit", "--no-fund"], temp);
     run(process.execPath, [join(temp, "node_modules/typescript/bin/tsc"), "-p", join(temp, "tsconfig.json")], temp);

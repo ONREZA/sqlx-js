@@ -64,6 +64,7 @@ function recordUnexpectedError(error) {
 const fdStart = fileDescriptorCount();
 let fdPeak = fdStart;
 const workload = createSqlClient(databaseUrl, {
+  driver: process.versions.bun ? "bun" : "wire",
   max: maxConnections,
   temporalApi: Temporal,
   applicationName,
@@ -96,6 +97,8 @@ async function worker(workerId) {
           await tx.one("SELECT $1::int4 AS worker_id", workerId);
           await tx.one("SELECT $1::int4 AS sequence", sequence);
         });
+      } else if (process.versions.bun && sequence % 2 === 1) {
+        await workload.unsafe("SELECT pg_backend_pid()::int4 AS pid, pg_sleep(0.005)");
       } else {
         await workload.unsafe(
           "SELECT pg_backend_pid()::int4 AS pid, pg_sleep(0.005), $1::int4 AS value",

@@ -64,6 +64,7 @@ export {
 } from "./runtime-errors";
 
 export type OnQueryEvent = {
+  driver?: "wire" | "bun";
   queryId: string;
   queryName?: string;
   profile?: string;

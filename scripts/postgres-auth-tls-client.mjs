@@ -56,6 +56,26 @@ for (const testCase of cases) {
     await client.end();
   }
 
+  if (process.versions.bun && testCase.name === "scram-tls-require") {
+    const target = new URL(testCase.url);
+    target.hostname = "127.0.0.1";
+    target.searchParams.delete("hostaddr");
+    const native = createSqlClient(target.toString(), { driver: "bun", max: 1 });
+    try {
+      assert.equal((await connectionState(native)).ssl, true);
+    } finally {
+      await native.close();
+    }
+    target.searchParams.set("sslmode", "verify-full");
+    const untrusted = createSqlClient(target.toString(), { driver: "bun", max: 1 });
+    try {
+      await assert.rejects(untrusted.ready());
+    } finally {
+      await untrusted.close();
+    }
+    process.stdout.write(`${runtime} native TLS ok\n`);
+  }
+
   if (testCase.managedFailure) {
     const errors = [];
     const managed = createSqlClient(testCase.url, {

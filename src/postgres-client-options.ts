@@ -84,6 +84,7 @@ export type DeadlineOptions = {
 };
 
 type ManagedClientOptions = {
+  driver?: "wire" | "bun";
   profile?: DatabaseProfile;
   onQuery?: OnQueryHook;
   onQueryHookError?: OnQueryHookError;
@@ -117,6 +118,7 @@ export function normalizeRuntimeDatabaseUrl(url: string): string {
 
 function postgresClientOptions(options: CreateSqlClientOptions): CreateClientOptions {
   const {
+    driver: _driver,
     execution: _execution,
     profile: _profile,
     onQuery: _onQuery,

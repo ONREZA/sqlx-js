@@ -177,6 +177,7 @@ function lifecycleErrorDetails(error: unknown): {
 }
 
 function queryTiming(startedAt: number, pending: PendingQuery | undefined): {
+  driver?: "wire" | "bun";
   durationMs: number;
   preDispatchDurationMs?: number;
   acquireDurationMs?: number;
@@ -190,6 +191,7 @@ function queryTiming(startedAt: number, pending: PendingQuery | undefined): {
   const dispatchedAt = queryDispatchedAt(timing);
   return {
     durationMs,
+    ...(timing.driver ? { driver: timing.driver } : {}),
     preDispatchDurationMs: executionDurationMs !== undefined
       ? Math.max(0, durationMs - executionDurationMs)
       : dispatchedAt === undefined
@@ -448,7 +450,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
         if (!cleaned) this.poisonGeneration(generation, operation, abortError!);
         throw abortError!;
       }
-      if (error instanceof QueryTimeoutError || error instanceof QueryAbortedError) {
+      if (error instanceof QueryTimeoutError || error instanceof QueryAbortedError || error instanceof ConnectionLostError) {
         const cleaned = await settlesWith(begin, error, this.cancelGraceMs);
         if (!cleaned) this.poisonGeneration(generation, operation, error);
         throw error;
@@ -740,14 +742,15 @@ class ManagedPostgresRuntime implements RuntimeClient {
         throw error;
       }
     }
+    const checkDeadline = () => {
+      this.checkTransactionState(state);
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt) expire?.();
+      if (state.expired) throw state.expired;
+    };
     let pending: PendingQuery | undefined;
     try {
       const params = this.encodeParams(generation.pool, request.params);
-      this.checkTransactionState(state);
-      if (deadlineAt !== undefined && performance.now() >= deadlineAt && !state.expired) {
-        expire?.();
-      }
-      if (state.expired) throw state.expired;
+      checkDeadline();
       pending = descriptor
         ? this.pendingDescriptorQuery(
           generation,
@@ -758,11 +761,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
           params,
         )
         : client.unsafe(request.query, params as never[]) as unknown as PendingQuery;
-      this.checkTransactionState(state);
-      if (deadlineAt !== undefined && performance.now() >= deadlineAt && !state.expired) {
-        expire?.();
-      }
-      if (state.expired) throw state.expired;
+      checkDeadline();
       state.pending.add(pending);
       sent = true;
       pending.execute?.();
@@ -771,11 +770,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
       try {
         result = await Promise.race([driver, state.interrupt.promise]) as RuntimeQueryResult;
       } finally {
-        this.checkTransactionState(state);
-        if (deadlineAt !== undefined && performance.now() >= deadlineAt && !state.expired) {
-          expire?.();
-        }
-        if (state.expired) throw state.expired;
+        checkDeadline();
       }
       if (this.onQuery) {
         this.notifyQuery({
@@ -1317,10 +1312,14 @@ export async function createPostgresSession(
 
 function createManagedClient(url: string | undefined, options: CreateSqlClientOptions): ManagedPostgresRuntime {
   if (!url) throw new Error("sqlx-js: DATABASE_URL is not set");
+  if (options.driver !== undefined && options.driver !== "wire" && options.driver !== "bun") {
+    throw new Error('sqlx-js: driver must be "wire" or "bun"');
+  }
+  const driver = options.driver;
   const connection = parseDatabaseUrl(normalizeRuntimeDatabaseUrl(url));
   const clientOptions = profileClientOptions(url, options, connection);
   return new ManagedPostgresRuntime(
-    (temporal) => createPostgresClient(connection, { ...clientOptions, temporal }),
+    (temporal) => createPostgresClient(connection, { ...clientOptions, temporal }, driver),
     options,
   );
 }

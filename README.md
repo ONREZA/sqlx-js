@@ -30,7 +30,9 @@ const users = await db.sql(
 
 sqlx-js is PostgreSQL-only, ESM-only, and runs on Node.js and Bun. The
 CLI, migrations, prepare pipeline, and application runtime share an integrated
-PostgreSQL wire implementation.
+PostgreSQL wire implementation. Bun 1.5+ also supports an
+[experimental Bun.SQL driver](./docs/runtime.md#experimental-bun-sql-driver)
+for managed queries through `driver: "bun"`.
 
 ## Why sqlx-js?
 

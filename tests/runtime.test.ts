@@ -760,6 +760,13 @@ describe("typed errors", () => {
 });
 
 describe("toPgError", () => {
+  test("Bun SQLSTATE comes from errno and transport failures remain distinct", () => {
+    const transport = { name: "PostgresError", code: "ERR_POSTGRES_TLS_NOT_AVAILABLE" };
+    expect(_internal.toPgError(transport)).toBeNull();
+    expect(_internal.toPgError({ ...transport, code: "ERR_POSTGRES_SERVER_ERROR", errno: "23505" })?.code)
+      .toBe("23505");
+  });
+
   test("maps a postgres.js-style driver error to PgError", () => {
     const driver = Object.assign(new Error("duplicate key value"), {
       name: "PostgresError",

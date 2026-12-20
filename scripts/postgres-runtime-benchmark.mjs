@@ -22,10 +22,11 @@ const simulatedRttMs = Number(process.env.SQLX_JS_BENCHMARK_RTT_MS ?? 0);
 const wire = descriptorMvp
   ? await import(new URL("./pg/wire.js", runtimeEntryUrl).href)
   : undefined;
-const artifactVersions = descriptorMvp
+const compareDescriptors = descriptorMvp || !!process.versions.bun;
+const artifactVersions = compareDescriptors
   ? await import(new URL("./artifact-versions.js", runtimeEntryUrl).href)
   : undefined;
-const queryIds = descriptorMvp
+const queryIds = compareDescriptors
   ? await import(new URL("./query-id.js", runtimeEntryUrl).href)
   : undefined;
 const suffix = `${process.pid}-${Date.now()}`;
@@ -40,7 +41,7 @@ const driverFilter = process.env.SQLX_JS_BENCHMARK_DRIVER;
 const results = [];
 const descriptorQuery = "SELECT $1::int4 AS value";
 const descriptorParameterOids = Object.freeze([23]);
-const runtimeDescriptors = descriptorMvp
+const runtimeDescriptors = compareDescriptors
   ? {
     ...artifactVersions.RUNTIME_DESCRIPTOR_VERSION_FENCE,
     configHash: "benchmark",
@@ -452,6 +453,18 @@ const drivers = descriptorMvp
     { name: "sqlx-js-managed", create: internalAdapter },
     { name: "sqlx-js-raw", create: rawAdapter },
   ];
+if (process.versions.bun) {
+  if (!descriptorMvp) {
+    drivers.push({
+      name: "sqlx-js-managed-descriptor",
+      create: (...args) => internalAdapter(...args, { queryDescriptors: runtimeDescriptors }),
+    });
+  }
+  drivers.push({
+    name: "sqlx-js-bun",
+    create: (...args) => internalAdapter(...args, { driver: "bun", queryDescriptors: runtimeDescriptors }),
+  });
+}
 const postgresJsSerial = {
   name: "postgres.js-serial",
   create: (databaseUrl, max, name) => postgresJsAdapter(databaseUrl, max, name, 1),

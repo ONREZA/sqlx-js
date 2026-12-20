@@ -1,36 +1,15 @@
+import { BunPgClient, validateBunOptions } from "./bun-sql";
+import type { RuntimeQueryResult } from "../runtime";
+import type { SqlxJson } from "../json-value";
+import { resolveTemporalPolicy, type TemporalPolicyOptions } from "../temporal";
+import { resolveTemporalApi, type TemporalApi } from "../temporal-api";
 import {
-  encodePgArrayLiteral,
-  encodePgArrayLiteralElements,
-  parameterKind,
-  parsePgArrayLiteral,
-  ResultDecodeError,
-  type RuntimeQueryResult,
-} from "../runtime";
-import {
-  parseJsonResult,
-  stringifyJsonParameter,
-  type SqlxJson,
-} from "../json-value";
-import { assertNoDateSqlValue, isDateValue } from "../sql-value";
-import { queryId } from "../query-id";
-import { arrayElementOid, builtinArrayOids } from "./oids";
-import {
-  resolveTemporalPolicy,
-  type TemporalPolicyOptions,
-} from "../temporal";
-import {
-  isTemporalValue,
-  resolveTemporalApi,
-  type TemporalApi,
-} from "../temporal-api";
-import {
-  postgresTemporalParsers,
-  postgresTemporalSerializers,
-  TemporalInfinityError,
-} from "./temporal-codecs";
+  builtinParsers, builtinSerializers, decodeDataRow, decodeTextRow, encodeParameter,
+  enforceBuiltinContracts, installNumericTypes, PARAMETER, type PostgresParameter,
+} from "./driver-codecs";
+export type { PostgresParameter } from "./driver-codecs";
 import {
   ConnectionLostError,
-  decodeTextRange,
   effectiveConnectTimeoutMs,
   parseDatabaseUrl,
   PgClient,
@@ -68,7 +47,7 @@ export type PostgresSessionOptions = Omit<
   "idleTimeoutMs" | "max" | "maxLifetimeMs"
 >;
 
-type ParsedPostgresOptions = {
+export type ParsedPostgresOptions = {
   max: number;
   connectTimeoutMs?: number;
   keepAliveMs?: number;
@@ -96,6 +75,7 @@ export type PostgresPendingQuery<Row extends Record<string, unknown> = Record<st
   };
 
 export type PostgresQueryTiming = {
+  driver?: "wire" | "bun";
   acquireDurationMs?: number;
   executionDurationMs?: number;
   connectionCreated?: boolean;
@@ -123,8 +103,6 @@ export type PostgresSession = PostgresQueryClient & {
 
 export const EXECUTE_KNOWN_PARAMS = Symbol("sqlx-js.postgres.execute-known-params");
 
-// Pool slots and OID codecs share one mutable per-generation parser/serializer
-// contract; splitting them would duplicate the dispatch boundary used by both paths.
 export type KnownParamsQueryClient = {
   [EXECUTE_KNOWN_PARAMS]<Row extends Record<string, unknown> = Record<string, unknown>>(
     query: string,
@@ -133,15 +111,7 @@ export type KnownParamsQueryClient = {
   ): PostgresPendingQuery<Row>;
 };
 
-const PARAMETER = Symbol("sqlx-js.postgres.parameter");
 const RESULT_VALUES = Symbol("sqlx-js.postgres.result-values");
-
-export type PostgresParameter<T = unknown> = {
-  readonly [PARAMETER]: true;
-  readonly value: T;
-  readonly oid: number;
-  readonly source: "typed" | "array" | "json";
-};
 
 type ConnectionLease = {
   slot: ConnectionSlot;
@@ -149,6 +119,7 @@ type ConnectionLease = {
 };
 
 type AcquireWaiter = {
+  native: boolean;
   resolve(lease: ConnectionLease): void;
   reject(error: unknown): void;
 };
@@ -187,10 +158,12 @@ function optionalMilliseconds(
 export function createPostgresClient(
   connection: string | ConnConfig,
   options: PostgresOptions = {},
+  driver: "wire" | "bun" = "wire",
 ): PostgresClient {
   return new PostgresPool(
     typeof connection === "string" ? parseDatabaseUrl(connection) : connection,
     options,
+    driver === "bun",
   );
 }
 
@@ -216,7 +189,7 @@ class PostgresPool implements PostgresClient {
   private closing = false;
   private closePromise: Promise<void> | undefined;
 
-  constructor(resolvedConfig: ConnConfig, options: PostgresOptions) {
+  constructor(resolvedConfig: ConnConfig, options: PostgresOptions, private readonly native = false) {
     const max = options.max ?? DEFAULT_MAX_CONNECTIONS;
     if (!Number.isSafeInteger(max) || max < 1) {
       throw new Error(`sqlx-js: max must be a positive integer, got ${String(max)}`);
@@ -246,6 +219,7 @@ class PostgresPool implements PostgresClient {
       config.startupParameters = { ...(config.startupParameters ?? {}), role: options.role };
     }
     if (options.onNotice !== undefined) config.onNotice = options.onNotice;
+    if (native) validateBunOptions(config);
     resolveTemporalPolicy(options.temporal);
     const temporalApi = resolveTemporalApi(options.temporalApi);
     const types = options.types ?? {};
@@ -276,7 +250,7 @@ class PostgresPool implements PostgresClient {
     return new DriverQuery<Row>(
       async (setCancel, isCancelled, timing) => {
         timing[QUERY_MEASURES_ACQUIRE] = true;
-        const lease = await this.acquire(setCancel, isCancelled);
+        const lease = await this.acquire(this.native && params.length === 0, setCancel, isCancelled);
         try {
           return await lease.slot.query(query, params, setCancel, isCancelled, true, undefined, timing);
         } finally {
@@ -294,7 +268,7 @@ class PostgresPool implements PostgresClient {
     return new DriverQuery<Row>(
       async (setCancel, isCancelled, timing) => {
         timing[QUERY_MEASURES_ACQUIRE] = true;
-        const lease = await this.acquire(setCancel, isCancelled);
+        const lease = await this.acquire(this.native, setCancel, isCancelled);
         try {
           return await lease.slot.query(query, params, setCancel, isCancelled, true, parameterOids, timing);
         } finally {
@@ -371,24 +345,34 @@ class PostgresPool implements PostgresClient {
     this.slots.clear();
   }
 
+  private createSlot(native: boolean): ConnectionSlot {
+    const slot = new ConnectionSlot(this.config, this.options, native, this.passwordProvider);
+    this.slots.add(slot);
+    return slot;
+  }
+
   private async acquire(
+    native = false,
     setCancel?: (cancel: () => void) => void,
     isCancelled?: () => boolean,
   ): Promise<ConnectionLease> {
     if (this.closing) throw new Error("sqlx-js: PostgreSQL pool is closed");
     if (isCancelled?.()) throw queryCancelledBeforeDispatch();
-    const idle = this.idle.pop();
+    const index = this.native
+      ? this.idle.findLastIndex((slot) => slot.native === native)
+      : this.idle.length - 1;
+    const idle = index === -1 ? undefined
+      : index === this.idle.length - 1 ? this.idle.pop() : this.idle.splice(index, 1)[0];
     if (idle) {
       this.clearIdleTimer(idle);
       return this.lease(idle);
     }
-    if (this.slots.size < this.options.max) {
-      const slot = new ConnectionSlot(this.config, this.options, this.passwordProvider);
-      this.slots.add(slot);
-      return this.lease(slot);
+    if (this.slots.size >= this.options.max && this.idle.length) {
+      this.retire(this.idle[this.idle.length - 1]!, new Error("sqlx-js: switching PostgreSQL driver"));
     }
+    if (this.slots.size < this.options.max) return this.lease(this.createSlot(native));
     return await new Promise<ConnectionLease>((resolve, reject) => {
-      const waiter: AcquireWaiter = { resolve, reject };
+      const waiter: AcquireWaiter = { native, resolve, reject };
       this.waiters.push(waiter);
       setCancel?.(() => {
         const index = this.waiters.indexOf(waiter);
@@ -413,6 +397,15 @@ class PostgresPool implements PostgresClient {
         }
         if (slot.lifetimeExpired(this.options.maxLifetimeMs)) {
           this.retire(slot, new Error("sqlx-js: PostgreSQL connection reached maxLifetimeMs"));
+          return;
+        }
+        if (this.waiters.length && this.waiters[0]!.native !== slot.native) {
+          const compatible = this.waiters.findIndex((waiter) => waiter.native === slot.native);
+          if (compatible !== -1 && [...this.slots].some((other) => other.native !== slot.native)) {
+            this.waiters.splice(compatible, 1)[0]!.resolve(this.lease(slot));
+          } else {
+            this.retire(slot, new Error("sqlx-js: switching PostgreSQL driver"));
+          }
           return;
         }
         const waiter = this.waiters.shift();
@@ -457,9 +450,7 @@ class PostgresPool implements PostgresClient {
       waiter.reject(new Error("sqlx-js: PostgreSQL pool is closed"));
       return;
     }
-    const replacement = new ConnectionSlot(this.config, this.options, this.passwordProvider);
-    this.slots.add(replacement);
-    waiter.resolve(this.lease(replacement));
+    waiter.resolve(this.lease(this.createSlot(waiter.native)));
   }
 }
 
@@ -628,7 +619,7 @@ class DriverQuery<Row extends Record<string, unknown>> implements PostgresPendin
 }
 
 class ConnectionSlot {
-  private client: PgClient | undefined;
+  private client: PgClient | BunPgClient | undefined;
   private connectedAt: number | undefined;
   private tail = Promise.resolve();
   private readonly abort = new AbortController();
@@ -636,6 +627,7 @@ class ConnectionSlot {
   constructor(
     private readonly config: ConnConfig,
     private readonly options: ParsedPostgresOptions,
+    readonly native: boolean,
     private readonly passwordProvider?: () => string | Promise<string>,
   ) {}
 
@@ -658,6 +650,7 @@ class ConnectionSlot {
           `sqlx-js: expected ${parameterOids.length} parameters, received ${params.length}`,
         );
       }
+      if (timing) timing.driver = this.native ? "bun" : "wire";
       let client = this.client;
       let connectionCreated = false;
       if (!client || client.isClosed) {
@@ -682,37 +675,31 @@ class ConnectionSlot {
         const values: unknown[][] = [];
         const materializeRow = (payload: Uint8Array, fields: readonly FieldDescription[]) =>
           decodeDataRow<Row>(payload, fields, this.options.parsers, values, query);
-        let raw;
-        if (params.length === 0) {
-          executionStartedAt = performance.now();
-          if (timing) timing[QUERY_DISPATCHED_AT] = executionStartedAt;
-          raw = await client.execParamsText(query, [], materializeRow);
-        } else if (parameterOids) {
-          const encoded = params.map((value, index) =>
-            encodeParameter(value, this.options, parameterOids[index])
-          );
+        const serialize = (oids: readonly number[]) => {
+          const encoded = params.map((value, index) => encodeParameter(value, this.options, oids[index]));
           if (isCancelled()) {
             const error = queryCancelledBeforeDispatch();
             client.destroy(error);
             throw error;
           }
-          executionStartedAt = performance.now();
-          if (timing) timing[QUERY_DISPATCHED_AT] = executionStartedAt;
+          return encoded;
+        };
+        const encoded = params.length && parameterOids ? serialize(parameterOids) : [];
+        executionStartedAt = performance.now();
+        if (timing) timing[QUERY_DISPATCHED_AT] = executionStartedAt;
+        let raw;
+        if (client instanceof BunPgClient) {
+          const result = await client.execute(query, encoded, parameterOids ?? []);
+          const rows = result.rows.map((row) =>
+            decodeTextRow<Row>(row, result.columns, this.options.parsers, values, query)
+          );
+          raw = { rows, tag: result.tag };
+        } else if (params.length === 0) {
+          raw = await client.execParamsText(query, [], materializeRow);
+        } else if (parameterOids) {
           raw = await client.execKnownParamsText(query, parameterOids, encoded, materializeRow);
         } else {
-          executionStartedAt = performance.now();
-          if (timing) timing[QUERY_DISPATCHED_AT] = executionStartedAt;
-          raw = await client.execParamsTextWithSerializer(query, (inferredOids) => {
-            const encoded = params.map((value, index) =>
-              encodeParameter(value, this.options, inferredOids[index])
-            );
-            if (isCancelled()) {
-              const error = queryCancelledBeforeDispatch();
-              client.destroy(error);
-              throw error;
-            }
-            return encoded;
-          }, materializeRow);
+          raw = await client.execParamsTextWithSerializer(query, serialize, materializeRow);
         }
         setCancel(() => {});
         return resultWithMetadata(raw.rows, values, raw.tag);
@@ -743,11 +730,11 @@ class ConnectionSlot {
   }
 
   ref(): void {
-    this.client?.ref();
+    if (this.client instanceof PgClient) this.client.ref();
   }
 
   unref(): void {
-    this.client?.unref();
+    if (this.client instanceof PgClient) this.client.unref();
   }
 
   lifetimeExpired(maxLifetimeMs: number | undefined): boolean {
@@ -755,7 +742,7 @@ class ConnectionSlot {
   }
 
   transactionStatus(): string | undefined {
-    return this.client?.transactionStatus;
+    return this.client instanceof PgClient ? this.client.transactionStatus : undefined;
   }
 
   lifetimeRemaining(maxLifetimeMs: number | undefined): number | undefined {
@@ -763,7 +750,7 @@ class ConnectionSlot {
     return Math.max(0, maxLifetimeMs - (Date.now() - this.connectedAt));
   }
 
-  private async readyClient(allowReconnect: boolean, operationSignal: AbortSignal): Promise<PgClient> {
+  private async readyClient(allowReconnect: boolean, operationSignal: AbortSignal): Promise<PgClient | BunPgClient> {
     if (this.client && !this.client.isClosed) return this.client;
     const timeoutMs = effectiveConnectTimeoutMs(this.config);
     const connectHost = this.config.hostaddr ?? this.config.host;
@@ -794,7 +781,7 @@ class ConnectionSlot {
         config.passwordSource = "option";
       }
       if (signal.aborted) throw abortReason(signal);
-      const client = new PgClient(config);
+      const client = this.native ? new BunPgClient(config) : new PgClient(config);
       this.client = client;
       const onAbort = () => client.destroy(abortReason(signal));
       signal.addEventListener("abort", onAbort, { once: true });
@@ -803,6 +790,7 @@ class ConnectionSlot {
         this.connectedAt = Date.now();
         return client;
       } catch (error) {
+        if (client instanceof BunPgClient) client.destroy();
         if (this.client === client) this.client = undefined;
         throw error;
       } finally {
@@ -838,256 +826,6 @@ async function abortable<T>(value: T | PromiseLike<T>, signal: AbortSignal): Pro
   }
 }
 
-function installNumericTypes(
-  options: ParsedPostgresOptions,
-  types: Readonly<Record<string, PostgresType>>,
-): void {
-  for (const type of Object.values(types)) {
-    const from = Array.isArray(type.from) ? type.from : [type.from];
-    for (const oid of from) options.parsers[oid] = type.parse;
-    options.serializers[type.to] = type.serialize as (value: unknown) => unknown;
-  }
-}
-
-function builtinParsers(temporalApi: TemporalApi): Record<number, (value: string) => unknown> {
-  const parsers: Record<number, (value: string) => unknown> = {
-    16: parseBoolean,
-    17: parseBytea,
-    20: BigInt,
-    21: Number,
-    23: Number,
-    26: Number,
-    114: (value) => parseJsonResult(value, temporalApi),
-    700: Number,
-    701: Number,
-    ...postgresTemporalParsers(temporalApi),
-    2278: () => undefined,
-    3802: (value) => parseJsonResult(value, temporalApi),
-    5069: BigInt,
-    6437: BigInt,
-  };
-  for (const oid of builtinArrayOids()) {
-    const elementOid = arrayElementOid(oid);
-    if (elementOid === undefined) continue;
-    if (elementOid === 21 || elementOid === 23 || elementOid === 26) {
-      parsers[oid] = parseIntegerArray;
-      continue;
-    }
-    parsers[oid] = (value) => parsePgArrayLiteral(value, parsers[elementOid] ?? String);
-  }
-  return parsers;
-}
-
-function builtinSerializers(temporalApi: TemporalApi): Record<number, (value: unknown) => unknown> {
-  const serializers: Record<number, (value: unknown) => unknown> = {
-    16: serializeBoolean,
-    17: serializeBytea,
-    20: String,
-    21: String,
-    23: String,
-    26: String,
-    114: serializeJson,
-    700: String,
-    701: String,
-    ...postgresTemporalSerializers(temporalApi),
-    3802: serializeJson,
-    5069: String,
-    6437: String,
-  };
-  for (const oid of builtinArrayOids()) {
-    const elementOid = arrayElementOid(oid);
-    if (elementOid === undefined) continue;
-    serializers[oid] = (value) => {
-      if (!Array.isArray(value)) throw new Error(`sqlx-js: PostgreSQL type ${oid} requires an array`);
-      const serialize = serializers[elementOid] ?? serializeUnknown;
-      const encode = elementOid === 114 || elementOid === 3802
-        ? encodePgArrayLiteralElements
-        : encodePgArrayLiteral;
-      return encode(value, (item) => String(serialize(item)));
-    };
-  }
-  return serializers;
-}
-
-function enforceBuiltinContracts(options: ParsedPostgresOptions): void {
-  const parsers = builtinParsers(options.temporalApi);
-  const serializers = builtinSerializers(options.temporalApi);
-  for (const oid of [114, 199, 1082, 1083, 1114, 1184, 1115, 1182, 1183, 1185, 3802, 3807]) {
-    options.parsers[oid] = parsers[oid]!;
-    options.serializers[oid] = serializers[oid]!;
-  }
-}
-
-function encodeParameter(
-  value: unknown,
-  options: ParsedPostgresOptions,
-  inferredOid?: number,
-): string | null {
-  assertNoDateSqlValue(value, "PostgreSQL parameter");
-  if (value === null) return null;
-  if (value === undefined) {
-    throw new Error("sqlx-js: undefined is not a PostgreSQL value; pass null explicitly");
-  }
-  if (isPostgresParameter(value)) {
-    const oid = value.oid || inferredOid || 0;
-    if (Array.isArray(value.value)) {
-      const elementOid = arrayElementOid(oid);
-      if (elementOid !== undefined) {
-        const encode = elementOid === 114 || elementOid === 3802
-          ? encodePgArrayLiteralElements
-          : encodePgArrayLiteral;
-        return encode(
-          [...value.value],
-          (item) => serializeArrayElement(item, elementOid, options),
-        );
-      }
-      const serializeArray = options.serializers[oid];
-      if (serializeArray) return String(serializeArray(value.value));
-      return encodePgArrayLiteral([...value.value], (item) => String(serializeUnknown(item)));
-    }
-    const serialize = options.serializers[oid];
-    if (serialize) return String(serialize(value.value));
-    return String(serializeUnknown(value.value));
-  }
-  if (inferredOid === 114 || inferredOid === 3802) {
-    throw new Error("sqlx-js: PostgreSQL JSON values require a SqlxJson document created by sql.json(...)");
-  }
-  if (Array.isArray(value)) {
-    const serialize = inferredOid === undefined ? undefined : options.serializers[inferredOid];
-    if (
-      inferredOid !== undefined
-      && arrayElementOid(inferredOid) === undefined
-      && inferredOid !== 114
-      && inferredOid !== 3802
-      && serialize
-    ) {
-      return String(serialize(value));
-    }
-    throw new Error("sqlx-js: PostgreSQL arrays require sql.array(...)");
-  }
-  if (typeof value === "object" && !(value instanceof Uint8Array)) {
-    const serialize = inferredOid === undefined || inferredOid === 114 || inferredOid === 3802
-      ? undefined
-      : options.serializers[inferredOid];
-    if (!serialize) throw new Error("sqlx-js: PostgreSQL JSON values require sql.json(...)");
-    return String(serialize(value));
-  }
-  const serialize = inferredOid === undefined || inferredOid === 114 || inferredOid === 3802
-    ? undefined
-    : options.serializers[inferredOid];
-  return String(serialize ? serialize(value) : serializeUnknown(value));
-}
-
-function serializeArrayElement(
-  value: unknown,
-  elementOid: number,
-  options: ParsedPostgresOptions,
-): string {
-  if (parameterKind(value) === "json") {
-    return serializeJson(value as SqlxJson);
-  }
-  if (isPostgresParameter(value)) {
-    const oid = value.oid || elementOid;
-    const serialize = options.serializers[oid];
-    return String(serialize ? serialize(value.value) : serializeUnknown(value.value));
-  }
-  const serialize = options.serializers[elementOid];
-  return String(serialize ? serialize(value) : serializeUnknown(value));
-}
-
-function serializeUnknown(value: unknown): unknown {
-  if (isDateValue(value)) {
-    throw new Error("sqlx-js: JavaScript Date is not supported; use the matching Temporal type");
-  }
-  if (isTemporalValue(value)) {
-    throw new Error("sqlx-js: Temporal values require a known PostgreSQL temporal type");
-  }
-  if (value instanceof Uint8Array) return serializeBytea(value);
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "bigint" || typeof value === "number" || typeof value === "string") return String(value);
-  throw new Error(`sqlx-js: unsupported PostgreSQL parameter value ${Object.prototype.toString.call(value)}`);
-}
-
-function serializeBoolean(value: unknown): string {
-  if (typeof value !== "boolean") throw new Error("sqlx-js: boolean value must be true or false");
-  return value ? "true" : "false";
-}
-
-function serializeJson(value: unknown): string {
-  return stringifyJsonParameter(value as SqlxJson);
-}
-
-function isPostgresParameter(value: unknown): value is PostgresParameter {
-  return !!value && typeof value === "object" && (value as Partial<PostgresParameter>)[PARAMETER] === true;
-}
-
-function decodeDataRow<Row extends Record<string, unknown>>(
-  payload: Uint8Array,
-  fields: readonly FieldDescription[],
-  parsers: Record<number, (value: string) => unknown>,
-  values: unknown[][],
-  query: string,
-): Row {
-  const columnCount = (payload[0]! << 8) | payload[1]!;
-  const decoded = new Array<unknown>(columnCount);
-  const row = {} as Row;
-  let offset = 2;
-  for (let index = 0; index < columnCount; index++) {
-    const length = (
-      (payload[offset]! << 24)
-      | (payload[offset + 1]! << 16)
-      | (payload[offset + 2]! << 8)
-      | payload[offset + 3]!
-    ) | 0;
-    offset += 4;
-    const field = fields[index]!;
-    let value: unknown = null;
-    if (length !== -1) {
-      try {
-        const parser = parsers[field.typeOid];
-        if (parser === parseBoolean) {
-          value = payload[offset] === 0x74;
-        } else if (parser === parseBytea && field.typeOid === 17) {
-          value = parseByteaBytes(payload, offset, offset + length);
-        } else if (parser === parseIntegerArray) {
-          value = parseIntegerArrayBytes(payload, offset, offset + length);
-        } else if (
-          parser === Number
-          && (field.typeOid === 21 || field.typeOid === 23 || field.typeOid === 26)
-        ) {
-          value = parseInteger(payload, offset, offset + length);
-        } else {
-          const text = decodeTextRange(payload, offset, offset + length);
-          value = parser ? parser(text) : text;
-        }
-        assertNoDateSqlValue(value, "PostgreSQL result");
-      } catch (cause) {
-        throw new ResultDecodeError({
-          queryId: queryId(query),
-          columnIndex: index,
-          column: field.name,
-          typeOid: field.typeOid,
-          ...(cause instanceof TemporalInfinityError ? { hint: cause.decodeHint } : {}),
-        }, cause);
-      }
-      offset += length;
-    }
-    decoded[index] = value;
-    if (field.name === "__proto__") {
-      Object.defineProperty(row, field.name, {
-        value,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    } else {
-      row[field.name as keyof Row] = value as Row[keyof Row];
-    }
-  }
-  values.push(decoded);
-  return row;
-}
-
 function resultWithMetadata<Row extends Record<string, unknown>>(
   rows: Row[],
   values: unknown[][],
@@ -1119,144 +857,4 @@ function resultWithMetadata<Row extends Record<string, unknown>>(
     value: command,
   });
   return rows as PostgresResult<Row>;
-}
-
-function parseBoolean(value: string): boolean {
-  return value === "t";
-}
-
-function parseInteger(value: Uint8Array, start: number, end: number): number {
-  let result = 0;
-  let sign = 1;
-  if (value[start] === 0x2d) {
-    sign = -1;
-    start++;
-  }
-  while (start < end) {
-    result = result * 10 + value[start++]! - 0x30;
-  }
-  return result * sign;
-}
-
-function parseByteaBytes(value: Uint8Array, start: number, end: number): Uint8Array {
-  if (value[start] === 0x5c && value[start + 1] === 0x78) {
-    start += 2;
-    const bytes = new Uint8Array((end - start) / 2);
-    for (let index = 0; index < bytes.length; index++) {
-      const high = value[start++]!;
-      const low = value[start++]!;
-      bytes[index] = (
-        (high <= 0x39 ? high - 0x30 : (high | 0x20) - 0x57) * 16
-        + (low <= 0x39 ? low - 0x30 : (low | 0x20) - 0x57)
-      );
-    }
-    return bytes;
-  }
-  const bytes = new Uint8Array(end - start);
-  let length = 0;
-  while (start < end) {
-    const current = value[start++]!;
-    if (current !== 0x5c) {
-      bytes[length++] = current;
-      continue;
-    }
-    const escaped = value[start++]!;
-    if (escaped === 0x5c) {
-      bytes[length++] = escaped;
-      continue;
-    }
-    bytes[length++] = (
-      (escaped - 0x30) * 64
-      + (value[start++]! - 0x30) * 8
-      + value[start++]! - 0x30
-    );
-  }
-  return length === bytes.length ? bytes : bytes.slice(0, length);
-}
-
-type PgIntegerArray = (number | null | PgIntegerArray)[];
-
-function parseIntegerArrayBytes(value: Uint8Array, start: number, end: number): PgIntegerArray {
-  while (start < end && value[start] !== 0x7b) start++;
-  const root: PgIntegerArray = [];
-  const stack = [root];
-  start++;
-  while (start < end) {
-    const current = stack[stack.length - 1]!;
-    const code = value[start]!;
-    if (code === 0x7b) {
-      const nested: PgIntegerArray = [];
-      current.push(nested);
-      stack.push(nested);
-      start++;
-      continue;
-    }
-    if (code === 0x7d) {
-      stack.pop();
-      start++;
-      if (stack.length === 0) return root;
-      continue;
-    }
-    if (code === 0x2c) {
-      start++;
-      continue;
-    }
-    if (code === 0x4e) {
-      current.push(null);
-      start += 4;
-      continue;
-    }
-    let sign = 1;
-    if (code === 0x2d) {
-      sign = -1;
-      start++;
-    }
-    let integer = 0;
-    while (start < end) {
-      const digit = value[start]!;
-      if (digit === 0x2c || digit === 0x7d) break;
-      integer = integer * 10 + digit - 0x30;
-      start++;
-    }
-    current.push(integer * sign);
-  }
-  return root;
-}
-
-function parseIntegerArray(value: string): PgIntegerArray {
-  return parsePgArrayLiteral(value, Number);
-}
-
-function parseBytea(value: string): Uint8Array {
-  if (value.startsWith("\\x")) {
-    const bytes = new Uint8Array((value.length - 2) / 2);
-    for (let index = 0; index < bytes.length; index++) {
-      bytes[index] = Number.parseInt(value.slice(2 + index * 2, 4 + index * 2), 16);
-    }
-    return bytes;
-  }
-  const bytes: number[] = [];
-  for (let index = 0; index < value.length; index++) {
-    if (value[index] !== "\\") {
-      bytes.push(value.charCodeAt(index));
-      continue;
-    }
-    if (value[index + 1] === "\\") {
-      bytes.push(0x5c);
-      index++;
-      continue;
-    }
-    const octal = value.slice(index + 1, index + 4);
-    if (!/^[0-7]{3}$/.test(octal)) {
-      throw new Error("sqlx-js: malformed PostgreSQL bytea escape value");
-    }
-    bytes.push(Number.parseInt(octal, 8));
-    index += 3;
-  }
-  return Uint8Array.from(bytes);
-}
-
-function serializeBytea(value: unknown): string {
-  if (!(value instanceof Uint8Array)) throw new Error("sqlx-js: bytea value must be a Uint8Array");
-  return `\\x${Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }

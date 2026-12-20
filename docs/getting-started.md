@@ -38,7 +38,7 @@ peers are optional, so production-only installs can omit the compiler tooling.
 For TypeScript 7.1 projects, sqlx-js also uses the project's native compiler
 API to read newer tsconfig options and recognize source-phase imports and
 ambient module import attributes. The compatibility package is still required
-for the scanner. npm installations can use the tested `typescript@7.1.1-rc`
+for the scanner. npm installations can use the tested `typescript@7.1.2`
 alongside `@typescript/typescript6`.
 
 The package installs `sqlx-js` and `sqlx-js-diagnostics` binaries. Examples

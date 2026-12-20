@@ -4,7 +4,7 @@ Transactions, managed and raw clients, dynamic escape hatches, migrations, lifec
 
 The preferred application boundary is the user-owned `db.ts` created by
 `sqlx-js init`. It imports the generated registry and runtime descriptors, so
-parameterized prepared queries use the one-write path without runtime
+parameterized prepared queries use the default one-write path without runtime
 filesystem discovery.
 
 ## Per-query options
@@ -319,6 +319,51 @@ When a workspace package exports database source to other TypeScript programs, b
 
 The scanner recognizes clients assigned directly from an imported `createSqlClient(...)` (including aliased and namespace imports), so `client.sql(...)`, its cardinality helpers, file queries, and transactions participate in `prepare`.
 
+## Experimental Bun SQL driver
+
+Bun 1.5 and newer can run managed queries through [Bun.SQL](https://bun.com/docs/runtime/sql).
+The default driver is `"wire"` on both Node.js and Bun. Enable Bun.SQL on
+an individual client with the same generated registry, descriptors and Temporal provider.
+
+```ts
+const db = createSqlClient<SqlxJsRegistry>(process.env.DATABASE_URL, {
+  driver: "bun",
+  queryDescriptors,
+  temporalApi: Temporal,
+  onQuery: ({ driver, durationMs }) => console.log(driver, durationMs),
+});
+```
+
+| Operation | Driver with `driver: "bun"` |
+| --- | --- |
+| Root query without parameters or with a matching descriptor | Bun.SQL |
+| Parameterized query without a matching descriptor | Wire, for Describe before serialization |
+| Transactions, savepoints and transaction-local profile settings | Wire, for PostgreSQL transaction status |
+| Raw clients, advisory locks, migrations and CLI | Wire |
+
+Routing happens before dispatch. The pool shares its `max` budget across both
+drivers. With `max: 1`, switching drivers replaces the connection. Use a
+transaction for work that needs the same backend. A failed operation is never
+retried through the other driver.
+
+Bun.SQL runs with `prepare: false`. sqlx-js decodes raw text using live column
+OIDs and the same codecs as wire. Bun reports parameter types after execution,
+so descriptor queries run inside a transaction. The client checks the reported
+OIDs before committing. A mismatch closes the connection and rolls back database
+writes. Sequence advances and external effects can survive rollback. Use the
+default driver for statements that require type checking before execution or
+cannot run in a transaction.
+
+The native path checks the configured role, UTC and ISO date format before
+reusing the connection. This adds a round trip, and the OID check adds
+transaction commands. A write may already have committed when a session check
+or result decoder fails. Measure your workload before enabling this option.
+Run `bun run benchmark:postgres:bun` for a local comparison.
+
+Requesting Bun.SQL outside Bun 1.5+ fails at client creation. Use the wire
+driver for `hostaddr`, `startupOptions` (including `PGOPTIONS`), `sslrootcert`,
+`sslcert`, `sslkey`, `keepAliveMs` or `onNotice`.
+
 ## Prepared runtime descriptors
 
 `prepare` derives `.sqlx-js/runtime-descriptors.json` for parameterized known
@@ -351,7 +396,7 @@ types are stored as schema-qualified names and resolved once per pool
 generation before application SQL is dispatched. Calling `ready()` during
 startup makes a missing database-local type fail before the instance accepts
 traffic. The descriptor contains parameter metadata only; the driver always
-executes the SQL from the current application call. It then sends
+executes the SQL from the current application call. The default wire driver sends
 `Parse`, `Bind`, `Describe Portal`, `Execute`, and `Sync` in one write while
 retaining PostgreSQL's live `RowDescription`.
 
@@ -363,7 +408,7 @@ scanning can follow a client through a factory or DI container. A contract is
 one query under one connection profile. `doctor` separately reports direct
 execution sites that remain adaptive or cannot be classified. A supplied
 artifact with an incompatible revision, malformed matching contract, wrong
-profile role, or missing database-local type fails closed. PostgreSQL validates
+profile role, or missing database-local type fails closed. On wire, PostgreSQL validates
 the SQL and declared parameter types during `Parse`; if they no longer fit the
 live schema, the following `Execute` is not processed. The descriptor path does
 not add named statements, automatic replay, runtime result validation, or
