@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.41.0](https://github.com/ONREZA/sqlx-js/compare/v0.40.0...v0.41.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** Run live sqlx-js prepare once on Node.js and Bun to regenerate artifacts for generator revision 34 and runtime descriptor format 5. Replace standalone BEGIN on managed clients with db.sql.transaction(). See docs/upgrades/0.41.0.md.
+
+### Features
+
+* **runtime:** add opt-in Bun.SQL reads ([#126](https://github.com/ONREZA/sqlx-js/issues/126)) ([6e65315](https://github.com/ONREZA/sqlx-js/commit/6e653151dbc50897f24c2831882c46f511ab5956))
+
 ## [0.40.0](https://github.com/ONREZA/sqlx-js/compare/v0.39.0...v0.40.0) (2026-12-10)
 
 
