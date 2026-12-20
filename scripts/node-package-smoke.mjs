@@ -57,6 +57,8 @@ try {
       type SqlExecutor,
     } from "@onreza/sqlx-js";
 
+    // @ts-expect-error native routing needs generated descriptors
+    createSqlClient(undefined, { driver: "bun", execution: "adaptive" });
     const statement = "SELECT $payload::jsonb AS payload";
     const namedStatement = "SELECT $id::text AS id";
     interface Payload { id: string; nested: { count: number } }
@@ -237,8 +239,21 @@ try {
       runtimeUrl.searchParams.set("schema", "public");
       const descriptorQuery = "SELECT $1::int4 AS descriptor_value";
       const native = process.argv[2] === "bun";
+      const queryDescriptors = {
+        formatVersion: ${descriptorVersions.formatVersion},
+        cacheFormat: ${descriptorVersions.cacheFormat},
+        generatorRevision: ${descriptorVersions.generatorRevision},
+        jsonProtocol: ${descriptorVersions.jsonProtocol},
+        configHash: "node-package-smoke",
+        temporal: ${JSON.stringify(descriptorVersions.temporal)},
+        types: {},
+        queries: {
+          [queryId(descriptorQuery)]: { params: [23], nativeRead: true },
+        },
+        profiles: {},
+      };
       if (!process.versions.bun) {
-        assert.throws(() => createSqlClient(runtimeUrl.toString(), { driver: "bun" }), /requires Bun/);
+        assert.throws(() => createSqlClient(runtimeUrl.toString(), { driver: "bun", queryDescriptors }), /requires Bun/);
       }
       db = createSqlClient(runtimeUrl.toString(), {
         max: 1,
@@ -246,19 +261,7 @@ try {
         temporalApi: Temporal,
         onQuery: (event) => events.push(event),
         sqlFiles: { "queries/embedded.sql": "SELECT 9::int4 AS value" },
-        queryDescriptors: {
-          formatVersion: ${descriptorVersions.formatVersion},
-          cacheFormat: ${descriptorVersions.cacheFormat},
-          generatorRevision: ${descriptorVersions.generatorRevision},
-          jsonProtocol: ${descriptorVersions.jsonProtocol},
-          configHash: "node-package-smoke",
-          temporal: ${JSON.stringify(descriptorVersions.temporal)},
-          types: {},
-          queries: {
-            [queryId(descriptorQuery)]: { params: [23] },
-          },
-          profiles: {},
-        },
+        queryDescriptors,
       });
       const { sql } = db;
       await db.ready({ timeoutMs: 5000 });

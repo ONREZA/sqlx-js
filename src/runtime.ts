@@ -473,8 +473,8 @@ type RuntimeSqlTransactionOptions = TransactionOptionBase & {
 
 export type SqlRoot = SqlCallable & {
   transaction: <R>(
-    fnOrOpts: RuntimeSqlTransactionOptions | ((tx: SqlCallable) => Promise<R>),
-    fn?: (tx: SqlCallable) => Promise<R>,
+    fnOrOpts: RuntimeSqlTransactionOptions | ((tx: SavepointSqlCallable) => Promise<R>),
+    fn?: (tx: SavepointSqlCallable) => Promise<R>,
   ) => Promise<R>;
 };
 
@@ -570,11 +570,11 @@ export function createSqlRuntime(getClient: () => RuntimeClient): RuntimeApi {
   const root = makeSqlCallable(directClient) as SqlRoot;
 
   root.transaction = (async <R>(
-    fnOrOpts: RuntimeSqlTransactionOptions | ((tx: SqlCallable) => Promise<R>),
-    maybeFn?: (tx: SqlCallable) => Promise<R>,
+    fnOrOpts: RuntimeSqlTransactionOptions | ((tx: SavepointSqlCallable) => Promise<R>),
+    maybeFn?: (tx: SavepointSqlCallable) => Promise<R>,
   ): Promise<R> => {
     let opts: RuntimeSqlTransactionOptions = {};
-    let cb: (tx: SqlCallable) => Promise<R>;
+    let cb: (tx: SavepointSqlCallable) => Promise<R>;
     if (typeof fnOrOpts === "function") {
       if (maybeFn !== undefined) {
         throw new Error("sqlx-js.transaction: pass either a callback or options followed by a callback");

@@ -5,6 +5,7 @@ main README can stay focused on the current API.
 
 ## Guides
 
+- [0.41.0](./0.41.0.md) — runtime descriptor format 5 and optional Bun.SQL reads.
 - [0.33.0](./0.33.0.md) — exact named-parameter objects, reserved
   `$__proto__`, and cache regeneration.
 - [0.31.0](./0.31.0.md) — provider-bound native/polyfill Temporal types,

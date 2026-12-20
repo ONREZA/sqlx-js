@@ -1059,7 +1059,7 @@ class ManagedPostgresRuntime implements RuntimeClient {
     }
     const parameterOids = descriptor.params.map((type) =>
       typeof type === "number" ? type : generation.registry.descriptorOid(type));
-    return executeKnown.call(client, query, parameterOids, params) as unknown as PendingQuery;
+    return executeKnown.call(client, query, parameterOids, params, descriptor.nativeRead) as unknown as PendingQuery;
   }
 
   private encodeParam(client: PostgresClient, param: unknown): unknown {
@@ -1316,6 +1316,9 @@ function createManagedClient(url: string | undefined, options: CreateSqlClientOp
     throw new Error('sqlx-js: driver must be "wire" or "bun"');
   }
   const driver = options.driver;
+  if (driver === "bun" && !options.queryDescriptors) {
+    throw new Error('sqlx-js: driver "bun" requires queryDescriptors from sqlx-js prepare');
+  }
   const connection = parseDatabaseUrl(normalizeRuntimeDatabaseUrl(url));
   const clientOptions = profileClientOptions(url, options, connection);
   return new ManagedPostgresRuntime(

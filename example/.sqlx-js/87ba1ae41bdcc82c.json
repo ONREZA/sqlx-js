@@ -1,6 +1,7 @@
 {
   "query": "SELECT id, age FROM users WHERE age = $1",
   "validation": "planned",
+  "nativeRead": true,
   "hasInline": true,
   "inlineQueries": [
     "SELECT id, age FROM users WHERE age = $1"

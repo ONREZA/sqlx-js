@@ -51,76 +51,52 @@ export class BunPgClient {
         client_encoding: "UTF8",
         DateStyle: "ISO",
         TimeZone: "UTC",
+        default_transaction_read_only: "on",
       },
       onclose: () => { this.isClosed = true; },
     });
     this.reserved = await this.pool.reserve({ signal });
-    const [row] = await this.reserved<{ version: string; role: string }[]>`
-      SELECT pg_catalog.current_setting('server_version') AS version, current_user AS role
+    const [row] = await this.reserved<{
+      version: string; role: string; zone: string; style: string; readonly: string;
+    }[]>`
+      SELECT pg_catalog.current_setting('server_version') AS version, current_user AS role,
+             pg_catalog.current_setting('TimeZone') AS zone, pg_catalog.current_setting('DateStyle') AS style,
+             pg_catalog.current_setting('transaction_read_only') AS readonly
     `;
     assertSupportedPostgresVersion(row?.version);
-    this.assertRole(row?.role);
-  }
-
-  private assertRole(role: string | undefined): void {
-    const expected = this.config.startupParameters?.role;
-    if (expected !== undefined && role !== expected) {
+    const expected = config.startupParameters?.role;
+    if (expected !== undefined && row?.role !== expected) {
       throw new ConnectionLostError(new Error("PostgreSQL session role does not match the configured role"));
+    }
+    if (row?.zone !== "UTC" || !/^ISO(?:,|$)/i.test(row.style) || row.readonly !== "on") {
+      throw new ConnectionLostError(new Error("Bun.SQL requires read-only transactions, UTC and ISO DateStyle"));
     }
   }
 
   async execute(query: string, params: (string | null)[], oids: readonly number[]) {
     const sql = this.reserved!;
-    // Bun reports parameter OIDs only after execution. Keep writes uncommitted
-    // until the server has confirmed the generated contract.
-    const guarded = params.length > 0;
+    if (this.isClosed) throw new ConnectionLostError(new Error("sqlx-js: Bun SQL operation interrupted"));
     try {
-      if (guarded) await this.run(sql<RawRows>`BEGIN`);
       // Standalone unsafe(text) uses the simple protocol and permits multiple statements.
-      const result = await this.run(guarded
+      this.pending = (params.length
         ? sql.unsafe<RawRows>(query, params)
-        : sql<RawRows>`${sql.unsafe(query)}`);
+        : sql<RawRows>`${sql.unsafe(query)}`).raw();
+      const result = await this.pending;
+      if (result.command !== "SELECT") {
+        throw new Error("sqlx-js: expected a read-only SELECT. Run sqlx-js prepare --verify");
+      }
       const types = result.statement?.types;
-      if (guarded && (!types || types.length !== oids.length || types.some((oid, i) => oid !== oids[i]))) {
+      if ((types?.length ?? 0) !== oids.length || types?.some((oid, i) => oid !== oids[i])) {
         throw new Error("sqlx-js: PostgreSQL parameter types differ from queryDescriptors. Run sqlx-js prepare --verify");
       }
-      const command = result.command ?? "";
-      if (command === "BEGIN" || command === "START TRANSACTION") {
-        throw new Error("sqlx-js: use sql.transaction() to start a transaction");
-      }
-      if (guarded && (await this.run(sql<RawRows>`COMMIT`)).command !== "COMMIT") {
-        throw new Error("sqlx-js: PostgreSQL did not confirm COMMIT");
-      }
-      // Bun does not surface ParameterStatus. Check after COMMIT has cleared local settings.
-      const [settings] = await this.run(sql<RawRows>`
-        SELECT pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('DateStyle'), current_user
-      `);
-      this.assertRole(settings?.[2]?.toString());
-      if (settings?.[0]?.toString() !== "UTC" || !/^ISO(?:,|$)/i.test(settings[1]?.toString() ?? "")) {
-        throw new ConnectionLostError(new Error("PostgreSQL session requires UTC TimeZone and ISO DateStyle"));
-      }
-      const counted = /^(SELECT|INSERT|UPDATE|DELETE|MERGE|MOVE|FETCH|COPY)$/.test(command);
-      return {
-        rows: result,
-        columns: result.columns!,
-        tag: counted ? `${command} ${result.count}` : command,
-      };
+      return { rows: result, columns: result.columns!, tag: `SELECT ${result.count}` };
     } catch (cause) {
       const lost = this.isClosed;
-      // Closing rolls back an unfinished guard and discards unknown session state.
       this.destroy();
       const error = toPgError(cause);
       if (error) throw error;
       if (cause instanceof Error && lost) throw new ConnectionLostError(cause);
       throw cause;
-    }
-  }
-
-  private async run(query: Bun.SQL.Query<RawRows>) {
-    if (this.isClosed) throw new Error("sqlx-js: Bun SQL operation interrupted");
-    this.pending = query.raw();
-    try {
-      return await this.pending;
     } finally {
       this.pending = undefined;
     }

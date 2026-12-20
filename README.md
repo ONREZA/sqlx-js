@@ -32,7 +32,8 @@ sqlx-js is PostgreSQL-only, ESM-only, and runs on Node.js and Bun. The
 CLI, migrations, prepare pipeline, and application runtime share an integrated
 PostgreSQL wire implementation. Bun 1.5+ also supports an
 [experimental Bun.SQL driver](./docs/runtime.md#experimental-bun-sql-driver)
-for managed queries through `driver: "bun"`.
+for simple reads through `driver: "bun"` with generated `queryDescriptors`.
+See the [0.41.0 upgrade guide](./docs/upgrades/0.41.0.md) to regenerate artifacts.
 
 ## Why sqlx-js?
 

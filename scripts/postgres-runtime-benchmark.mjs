@@ -39,6 +39,7 @@ const providedDatabaseUrl = process.env.SQLX_JS_BENCHMARK_DATABASE_URL;
 const scenarioFilter = process.env.SQLX_JS_BENCHMARK_SCENARIO;
 const driverFilter = process.env.SQLX_JS_BENCHMARK_DRIVER;
 const results = [];
+const rowsQuery = "SELECT pg_catalog.generate_series(1, 100)::int4 AS value";
 const descriptorQuery = "SELECT $1::int4 AS value";
 const descriptorParameterOids = Object.freeze([23]);
 const runtimeDescriptors = compareDescriptors
@@ -52,8 +53,10 @@ const runtimeDescriptors = compareDescriptors
     },
     types: {},
     queries: {
+      [queryIds.queryId(rowsQuery)]: { params: [], nativeRead: true },
       [queryIds.queryId(descriptorQuery)]: {
         params: descriptorParameterOids,
+        nativeRead: true,
       },
     },
     profiles: {},
@@ -232,10 +235,8 @@ async function internalAdapter(databaseUrl, max, name, options = {}) {
   });
   await client.ready({ timeoutMs: 5_000 });
   return {
-    simple: async (value) => (await client.unsafe("SELECT $1::int4 AS value", value))[0].value,
-    rows100: async () => (await client.unsafe(
-      "SELECT generate_series(1, 100)::int4 AS value",
-    )).length,
+    simple: async (value) => (await client.unsafe(descriptorQuery, value))[0].value,
+    rows100: async () => (await client.unsafe(rowsQuery)).length,
     mixedRows: async () => mixedRowsSummary(await client.unsafe(mixedRowsQuery)),
     transaction: async (value) => await client.sql.transaction(async (tx) => {
       const first = await tx("SELECT $1::int4 AS value", value);
@@ -243,6 +244,15 @@ async function internalAdapter(databaseUrl, max, name, options = {}) {
       return [first[0].value, second[0].value];
     }),
     close: async () => await client.close({ graceMs: 1_000, forceAfterMs: 5_000 }),
+  };
+}
+
+function bunAdapter(databaseUrl, max, prepare) {
+  const sql = new Bun.SQL(databaseUrl, prepare ? { max } : { max, prepare: false });
+  return {
+    simple: async (value) => (await sql.unsafe(descriptorQuery, [value]))[0].value,
+    rows100: async () => (await sql.unsafe(rowsQuery)).length,
+    close: () => sql.close(),
   };
 }
 
@@ -256,9 +266,7 @@ async function rawAdapter(databaseUrl, max, name) {
   await client.unsafe("SELECT 1");
   return {
     simple: async (value) => (await client.unsafe("SELECT $1::int4 AS value", [value]))[0].value,
-    rows100: async () => (await client.unsafe(
-      "SELECT generate_series(1, 100)::int4 AS value",
-    )).length,
+    rows100: async () => (await client.unsafe(rowsQuery)).length,
     mixedRows: async () => mixedRowsSummary(await client.unsafe(mixedRowsQuery)),
     transaction: async (value) => await client.begin(async (tx) => {
       const first = await tx.unsafe("SELECT $1::int4 AS value", [value]);
@@ -282,9 +290,7 @@ async function postgresJsAdapter(databaseUrl, max, name, maxPipeline) {
   await sql.unsafe("SELECT 1");
   return {
     simple: async (value) => (await sql.unsafe("SELECT $1::int4 AS value", [value]))[0].value,
-    rows100: async () => (await sql.unsafe(
-      "SELECT generate_series(1, 100)::int4 AS value",
-    )).length,
+    rows100: async () => (await sql.unsafe(rowsQuery)).length,
     mixedRows: async () => mixedRowsSummary(await sql.unsafe(mixedRowsQuery), (value) => value),
     transaction: async (value) => await sql.begin(async (tx) => {
       const first = await tx.unsafe("SELECT $1::int4 AS value", [value]);
@@ -461,8 +467,17 @@ if (process.versions.bun) {
     });
   }
   drivers.push({
+    nativeReads: true,
     name: "sqlx-js-bun",
     create: (...args) => internalAdapter(...args, { driver: "bun", queryDescriptors: runtimeDescriptors }),
+  }, {
+    nativeReads: true,
+    name: "bun-sql-unprepared",
+    create: (url, max) => bunAdapter(url, max, false),
+  }, {
+    nativeReads: true,
+    name: "bun-sql-default",
+    create: (url, max) => bunAdapter(url, max, true),
   });
 }
 const postgresJsSerial = {
@@ -476,7 +491,7 @@ const postgresJsPipelined = {
 
 function scenarioDrivers(scenario) {
   return [
-    ...drivers,
+    ...drivers.filter(driver => !driver.nativeReads || ["simple", "rows100"].includes(scenario.operation)),
     ...(descriptorMvp
       ? []
       : [scenario.postgresPipeline ? postgresJsPipelined : postgresJsSerial]),
@@ -584,7 +599,9 @@ try {
     warmupMs,
     durationMs,
     rounds,
-    preparedStatements: false,
+    ...(process.versions.bun
+      ? { bunVersion: process.versions.bun, preparedDrivers: ["bun-sql-default"] }
+      : { preparedStatements: false }),
     runtimeEntry: runtimeEntry ?? null,
     descriptorMvp,
     descriptorProtocol: descriptorProtocol ?? null,

@@ -173,6 +173,7 @@ type ExecutionOptionsFor<Registry extends QueryRegistry> =
         execution?: never;
       } & DescriptorTemporalOptionsFor<Registry>)
       | ({
+        driver?: "wire";
         queryDescriptors?: never;
         execution: "adaptive";
       } & ExplicitTemporalOptionsFor<Registry>)
@@ -183,6 +184,7 @@ type ExecutionOptionsFor<Registry extends QueryRegistry> =
         execution?: never;
       } & DescriptorTemporalOptionsFor<Registry>)
       | ({
+        driver?: "wire";
         queryDescriptors?: never;
         execution?: "adaptive";
       } & ExplicitTemporalOptionsFor<Registry>)

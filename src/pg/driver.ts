@@ -108,6 +108,7 @@ export type KnownParamsQueryClient = {
     query: string,
     parameterOids: readonly number[],
     params: unknown[],
+    nativeRead?: boolean,
   ): PostgresPendingQuery<Row>;
 };
 
@@ -247,30 +248,36 @@ class PostgresPool implements PostgresClient {
     query: string,
     params: unknown[] = [],
   ): PostgresPendingQuery<Row> {
-    return new DriverQuery<Row>(
-      async (setCancel, isCancelled, timing) => {
-        timing[QUERY_MEASURES_ACQUIRE] = true;
-        const lease = await this.acquire(this.native && params.length === 0, setCancel, isCancelled);
-        try {
-          return await lease.slot.query(query, params, setCancel, isCancelled, true, undefined, timing);
-        } finally {
-          lease.release();
-        }
-      },
-    );
+    return this.rootQuery(query, params);
   }
 
   [EXECUTE_KNOWN_PARAMS]<Row extends Record<string, unknown> = Record<string, unknown>>(
     query: string,
     parameterOids: readonly number[],
     params: unknown[],
+    nativeRead = false,
+  ): PostgresPendingQuery<Row> {
+    return this.rootQuery(query, params, parameterOids, nativeRead);
+  }
+
+  private rootQuery<Row extends Record<string, unknown>>(
+    query: string,
+    params: unknown[],
+    parameterOids?: readonly number[],
+    nativeRead = false,
   ): PostgresPendingQuery<Row> {
     return new DriverQuery<Row>(
       async (setCancel, isCancelled, timing) => {
         timing[QUERY_MEASURES_ACQUIRE] = true;
-        const lease = await this.acquire(this.native, setCancel, isCancelled);
+        const lease = await this.acquire(this.native && nativeRead, setCancel, isCancelled);
         try {
-          return await lease.slot.query(query, params, setCancel, isCancelled, true, parameterOids, timing);
+          const result = await lease.slot.query<Row>(query, params, setCancel, isCancelled, true, parameterOids, timing);
+          if (this.native && lease.slot.transactionStatus() === "T") {
+            const error = new Error("sqlx-js: use sql.transaction() to start a transaction");
+            this.retire(lease.slot, error);
+            throw error;
+          }
+          return result;
         } finally {
           lease.release();
         }
@@ -389,7 +396,7 @@ class PostgresPool implements PostgresClient {
     return {
       slot,
       release: () => {
-        if (released) return;
+        if (released || !this.slots.has(slot)) return;
         released = true;
         if (this.closing) {
           void slot.destroy(new Error("sqlx-js: PostgreSQL pool is closed"));

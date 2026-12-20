@@ -26,6 +26,7 @@ import {
 import { canonicalJsonNumberBytes, JSON_NUMBER_LIMITS } from "../src/json-number";
 import { introspectErrorCatalog } from "../src/error-catalog";
 
+// Keep live prepare cases together so their shared schema, CLI fixtures and teardown run in order.
 const repoRoot = resolve(import.meta.dir, "..");
 const tmp = mkdtempSync(join(tmpdir(), "sqlx-js-integration-"));
 const IMAGE = process.env.SQLX_JS_PG_IMAGE ?? "pgvector/pgvector:pg17";
@@ -494,7 +495,7 @@ if (!haveIntegrationDatabase) {
       });
       expect(descriptors.queries[
         fingerprint("SELECT $1::timestamptz AS value, $2::timestamptz[] AS values")
-      ]).toEqual({ params: [1184, 1185] });
+      ]).toEqual({ params: [1184, 1185], nativeRead: true });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -938,6 +939,7 @@ ORDER BY input.ordinality
       const descriptorPath = join(tmp, ".sqlx-js", "runtime-descriptors.json");
       const descriptors = JSON.parse(readFileSync(descriptorPath, "utf8")) as RuntimeQueryDescriptors;
       expect(descriptors.queries[fingerprint("SELECT $value::int4 AS value")]).toEqual({
+        nativeRead: true,
         params: [23],
       });
       expect(Object.values(descriptors.types)).toContainEqual({
@@ -945,17 +947,25 @@ ORDER BY input.ordinality
         name: "tmp_runtime_descriptor_status",
       });
 
-      const runtime = createRuntimeSqlClient(dbUrl, { queryDescriptors: descriptors });
-      try {
-        expect(await runtime.unsafe("SELECT $value::int4 AS value", { value: 42 })).toEqual([
-          { value: 42 },
-        ]);
-        expect(await runtime.unsafe(
-          "SELECT $1::tmp_runtime_descriptor_status AS value",
-          "ready",
-        )).toEqual([{ value: "ready" }]);
-      } finally {
-        await runtime.close();
+      for (const driver of ["wire", "bun"] as const) {
+        const events: OnQueryEvent[] = [];
+        const runtime = createRuntimeSqlClient(dbUrl, {
+          driver,
+          queryDescriptors: descriptors,
+          onQuery: event => { events.push(event); },
+        });
+        try {
+          expect(await runtime.unsafe("SELECT $value::int4 AS value", { value: 42 })).toEqual([
+            { value: 42 },
+          ]);
+          expect(await runtime.unsafe(
+            "SELECT $1::tmp_runtime_descriptor_status AS value",
+            "ready",
+          )).toEqual([{ value: "ready" }]);
+          expect(events.map(event => event.driver)).toEqual([driver, driver]);
+        } finally {
+          await runtime.close();
+        }
       }
       expect(prepare(["--check"]).code).toBe(0);
       expect(prepare(["--offline"]).code).toBe(0);

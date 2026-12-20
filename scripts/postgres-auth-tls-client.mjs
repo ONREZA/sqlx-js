@@ -1,3 +1,4 @@
+import { readDescriptors } from "./postgres-test-descriptors.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import process from "node:process";
@@ -60,16 +61,25 @@ for (const testCase of cases) {
     const target = new URL(testCase.url);
     target.hostname = "127.0.0.1";
     target.searchParams.delete("hostaddr");
-    const native = createSqlClient(target.toString(), { driver: "bun", max: 1 });
+    const tlsQuery = "SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()";
+    const events = [];
+    const options = {
+      driver: "bun",
+      max: 1,
+      queryDescriptors: readDescriptors(tlsQuery),
+      onQuery: event => events.push(event),
+    };
+    const native = createSqlClient(target.toString(), options);
     try {
-      assert.equal((await connectionState(native)).ssl, true);
+      assert.equal((await native.sql.one(tlsQuery)).ssl, true);
+      assert.equal(events.at(-1).driver, "bun");
     } finally {
       await native.close();
     }
     target.searchParams.set("sslmode", "verify-full");
-    const untrusted = createSqlClient(target.toString(), { driver: "bun", max: 1 });
+    const untrusted = createSqlClient(target.toString(), options);
     try {
-      await assert.rejects(untrusted.ready());
+      await assert.rejects(untrusted.sql.one(tlsQuery));
     } finally {
       await untrusted.close();
     }

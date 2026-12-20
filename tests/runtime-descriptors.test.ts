@@ -140,3 +140,13 @@ test("runtime descriptor parsing fails closed on stale revisions and profile rol
     { name: "api", role: "wrong_role" },
   )).toThrow(/profile api requires role app_api/);
 });
+
+test("native read descriptors preserve zero-parameter queries and reject malformed hints", () => {
+  const id = fingerprint("SELECT 1");
+  const artifact = JSON.parse(renderRuntimeDescriptors([
+    { ...entry("SELECT 1", []), hasResultSet: true, nativeRead: true },
+  ], "config-hash"));
+  expect(prepareRuntimeDescriptors(artifact).queries.get(id)).toEqual({ params: [], nativeRead: true });
+  artifact.queries[id].nativeRead = "true";
+  expect(() => prepareRuntimeDescriptors(artifact)).toThrow(/malformed/);
+});

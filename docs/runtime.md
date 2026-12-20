@@ -336,29 +336,39 @@ const db = createSqlClient<SqlxJsRegistry>(process.env.DATABASE_URL, {
 
 | Operation | Driver with `driver: "bun"` |
 | --- | --- |
-| Root query without parameters or with a matching descriptor | Bun.SQL |
-| Parameterized query without a matching descriptor | Wire, for Describe before serialization |
-| Transactions, savepoints and transaction-local profile settings | Wire, for PostgreSQL transaction status |
+| Root SELECT marked `nativeRead` by prepare, with or without parameters | Bun.SQL |
+| Codec catalog reads during pool startup | Bun.SQL |
+| Writes, locks, other statements and queries missing a descriptor | Wire |
+| Transactions, savepoints and transaction-local profile settings | Wire |
 | Raw clients, advisory locks, migrations and CLI | Wire |
 
-Routing happens before dispatch. The pool shares its `max` budget across both
-drivers. With `max: 1`, switching drivers replaces the connection. Use a
-transaction for work that needs the same backend. A failed operation is never
-retried through the other driver.
+`driver: "bun"` requires `queryDescriptors`. During live prepare, sqlx-js uses
+the parsed PostgreSQL statement to select simple reads. Examples include
+`SELECT id FROM items WHERE id = $1` and `SELECT 1`. The classifier excludes
+CTEs, locking clauses, SELECT INTO and unrecognized expressions, including
+nested function calls outside a short list of qualified PostgreSQL built-ins.
+Inspect `onQuery.driver` for the actual route. Runtime dispatch uses the
+generated descriptor and performs no SQL parsing or rewriting for routing.
 
-Bun.SQL runs with `prepare: false`. sqlx-js decodes raw text using live column
-OIDs and the same codecs as wire. Bun reports parameter types after execution,
-so descriptor queries run inside a transaction. The client checks the reported
-OIDs before committing. A mismatch closes the connection and rolls back database
-writes. Sequence advances and external effects can survive rollback. Use the
-default driver for statements that require type checking before execution or
-cannot run in a transaction.
+Each native connection starts with `default_transaction_read_only=on`.
+Startup checks the role, UTC, ISO date format and read-only mode. Subsequent
+reads use a single exchange with `prepare: false`. Bun reports parameter OIDs
+after execution. A mismatch fails the read and discards the connection.
+Both drivers decode raw text with the same codecs and live column OIDs.
+Writes stay on wire so PostgreSQL receives known parameter types before execution.
 
-The native path checks the configured role, UTC and ISO date format before
-reusing the connection. This adds a round trip, and the OID check adds
-transaction commands. A write may already have committed when a session check
-or result decoder fails. Measure your workload before enabling this option.
-Run `bun run benchmark:postgres:bun` for a local comparison.
+Use trusted generated descriptors and a schema whose reads preserve session
+state. Static analysis cannot see side effects inside views, policies, casts
+or overloaded operators. PostgreSQL read-only mode still allows session
+changes, and Bun.SQL does not expose PostgreSQL ParameterStatus messages.
+Keep the default driver if those objects can change session settings or
+perform external effects. Never add `nativeRead` by hand.
+
+The pool shares its `max` budget across both drivers. With `max: 1`, switching
+drivers replaces the connection. Use a transaction for work that needs the
+same backend. A failed operation is never retried through the other driver.
+Measure your workload with [the Bun benchmark](./benchmarks.md#compared-clients)
+before enabling this option.
 
 Requesting Bun.SQL outside Bun 1.5+ fails at client creation. Use the wire
 driver for `hostaddr`, `startupOptions` (including `PGOPTIONS`), `sslrootcert`,
@@ -366,10 +376,10 @@ driver for `hostaddr`, `startupOptions` (including `PGOPTIONS`), `sslrootcert`,
 
 ## Prepared runtime descriptors
 
-`prepare` derives `.sqlx-js/runtime-descriptors.json` for parameterized known
-queries from the canonical per-query cache. Parameterless queries already use
-one write and need no descriptor. Import the JSON explicitly and pass it to
-each managed client that should use the one-write parameter path:
+`prepare` derives `.sqlx-js/runtime-descriptors.json` from the canonical
+per-query cache. It covers parameterized queries and eligible parameterless
+reads. Import the JSON explicitly and pass it to each managed client that
+should use the one-write parameter path.
 
 ```ts
 import { createSqlClient } from "@onreza/sqlx-js";
@@ -395,7 +405,7 @@ For a matching query, built-in type OIDs are used directly. Database-local
 types are stored as schema-qualified names and resolved once per pool
 generation before application SQL is dispatched. Calling `ready()` during
 startup makes a missing database-local type fail before the instance accepts
-traffic. The descriptor contains parameter metadata only; the driver always
+traffic. The descriptor carries parameter types and read eligibility. The driver always
 executes the SQL from the current application call. The default wire driver sends
 `Parse`, `Bind`, `Describe Portal`, `Execute`, and `Sync` in one write while
 retaining PostgreSQL's live `RowDescription`.

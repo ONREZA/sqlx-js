@@ -84,7 +84,6 @@ export type DeadlineOptions = {
 };
 
 type ManagedClientOptions = {
-  driver?: "wire" | "bun";
   profile?: DatabaseProfile;
   onQuery?: OnQueryHook;
   onQueryHookError?: OnQueryHookError;
@@ -100,10 +99,12 @@ type ManagedClientOptions = {
 
 type ClientExecutionOptions =
   | {
+    driver?: "wire" | "bun";
     queryDescriptors: RuntimeQueryDescriptors;
     execution?: never;
   }
   | {
+    driver?: "wire";
     queryDescriptors?: never;
     execution?: "adaptive";
   };

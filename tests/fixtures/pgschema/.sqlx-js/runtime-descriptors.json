@@ -1,7 +1,7 @@
 {
-  "formatVersion": 4,
+  "formatVersion": 5,
   "cacheFormat": 13,
-  "generatorRevision": 33,
+  "generatorRevision": 34,
   "jsonProtocol": 1,
   "configHash": "50ee9c7932589d63",
   "temporal": {
@@ -14,7 +14,8 @@
     "f0499b344d579030": {
       "params": [
         20
-      ]
+      ],
+      "nativeRead": true
     }
   },
   "profiles": {}
