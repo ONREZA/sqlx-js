@@ -102,20 +102,19 @@ async function withShadowHandle<T>(
   handle: ShadowDatabaseHandle,
   fn: (databaseUrl: string) => Promise<T>,
 ): Promise<T> {
-  let fnError: unknown;
+  let result: T;
   try {
-    return await fn(handle.databaseUrl);
-  } catch (err) {
-    fnError = err;
-    throw err;
-  } finally {
+    result = await fn(handle.databaseUrl);
+  } catch (error) {
     try {
       await handle.cleanup();
-    } catch (cleanupErr) {
-      if (fnError) console.warn(`shadow: cleanup failed after command error: ${(cleanupErr as Error).message}`);
-      else throw cleanupErr;
+    } catch (cleanupError) {
+      console.warn(`shadow: cleanup failed after command error: ${String(cleanupError)}`);
     }
+    throw error;
   }
+  await handle.cleanup();
+  return result;
 }
 
 export async function withWorkflowShadowDatabase<T>(

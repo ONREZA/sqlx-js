@@ -3187,22 +3187,30 @@ export default {
     expect(r.stdout).toContain("shadow: dropped");
   });
 
-  test("migrate run resets pg_dump session state before later migrations", () => {
+  test("migrate run resets pg_dump session state before later migrations", async () => {
     const root = isolatedRoot("migrate-session-reset");
-    writeRootFile(root, "migrations/0201_baseline.up.sql",
-      "SELECT pg_catalog.set_config('search_path', '', false);\n" +
-      "CREATE TABLE public.tmp_migrate_session_reset_users (id BIGSERIAL PRIMARY KEY);\n",
+    const shadowDatabaseUrl = await createShadowDatabase(
+      `sqlx_js_session_reset_${process.pid}_${Date.now().toString(36)}`,
     );
-    writeRootFile(root, "migrations/0202_add_name.up.sql",
-      "ALTER TABLE tmp_migrate_session_reset_users ADD COLUMN name TEXT;\n",
-    );
+    try {
+      writeRootFile(root, "migrations/0201_baseline.up.sql",
+        "SELECT pg_catalog.set_config('search_path', '', false);\n" +
+        "CREATE TABLE public.tmp_migrate_session_reset_users (id BIGSERIAL PRIMARY KEY);\n",
+      );
+      writeRootFile(root, "migrations/0202_add_name.up.sql",
+        "ALTER TABLE tmp_migrate_session_reset_users ADD COLUMN name TEXT;\n",
+      );
 
-    const r = migrateCommand(["run"], root);
+      const r = migrateCommand(["run"], root, shadowDatabaseUrl);
 
-    expect(r.code).toBe(0);
-    expect(r.stderr).toBe("");
-    expect(r.stdout).toContain("applying 201_baseline");
-    expect(r.stdout).toContain("applying 202_add_name");
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toContain("applying 201_baseline");
+      expect(r.stdout).toContain("applying 202_add_name");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      await dropDatabase(shadowDatabaseUrl);
+    }
   });
 
   test("migrate revert --dry-run isolates an already-used shadow database", async () => {
@@ -3223,15 +3231,22 @@ export default {
       "ALTER TABLE tmp_revert_dry_run_reused_shadow_users DROP COLUMN email;\n",
     );
 
-    const shadowDatabaseUrl = await createShadowDatabase("sqlx_js_reused_shadow");
-    const applied = migrateCommand(["run"], root, shadowDatabaseUrl);
-    expect(applied.code).toBe(0);
+    const shadowDatabaseUrl = await createShadowDatabase(
+      `sqlx_js_reused_shadow_${process.pid}_${Date.now().toString(36)}`,
+    );
+    try {
+      const applied = migrateCommand(["run"], root, shadowDatabaseUrl);
+      expect(applied.code).toBe(0);
 
-    const r = migrateCommand(["revert", "--dry-run", "--shadow-url", shadowDatabaseUrl], root);
+      const r = migrateCommand(["revert", "--dry-run", "--shadow-url", shadowDatabaseUrl], root);
 
-    expect(r.code).toBe(0);
-    expect(r.stderr).toBe("");
-    expect(r.stdout).toContain("revert dry-run: 0212_add_email restores schema");
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toContain("revert dry-run: 0212_add_email restores schema");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      await dropDatabase(shadowDatabaseUrl);
+    }
   });
 
   test("verify uses built-in migrations in a shadow database", () => {
