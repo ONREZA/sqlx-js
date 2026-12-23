@@ -293,6 +293,7 @@ jobs:
       - name: Run PostgreSQL integration matrix
         run: >-
           bun test tests/prepare.integration.test.ts
+          tests/error-catalog.integration.test.ts
           tests/bun-sql.integration.test.ts
           tests/postgres-recovery.integration.test.ts
           tests/returning.integration.test.ts

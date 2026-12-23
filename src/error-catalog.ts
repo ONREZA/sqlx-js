@@ -3,6 +3,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { dirname, join, resolve } from "node:path";
 import type { SqlxJsConfig } from "./config";
 import { loadRoutineErrorSources, type PgRoutineErrorSourceRow } from "./pg/catalog";
+import { conditionSqlState } from "./pg/condition-codes";
+import { exceptionStatements, word, type Token } from "./pg/raise-statements";
 import type { PgClient } from "./pg/wire";
 
 export type RoutineErrorSource = PgRoutineErrorSourceRow;
@@ -26,21 +28,31 @@ export type ErrorCatalogSkipReason =
   | "non-symbolic-message"
   | "unsupported-form";
 
-export type ErrorCatalogSkip = {
+export type RaiseLocation = {
   routine: string;
   statement: number;
-  reason: ErrorCatalogSkipReason;
 };
 
-export type ErrorCatalog = {
-  errors: ErrorCatalogEntry[];
+type SkipDetails =
+  | { reason: ErrorCatalogSkipReason; subtype?: undefined }
+  | { reason: "unsupported-form"; subtype: "named-condition"; condition: string; sqlState: string }
+  | { reason: "unsupported-form"; subtype: "code-only"; sqlState: string };
+
+export type ErrorCatalogSkip = RaiseLocation & SkipDetails;
+
+export type ErrorCatalogReport = {
   coverage: ErrorCatalogCoverage;
+  rethrows?: RaiseLocation[];
+};
+
+export type ErrorCatalog = ErrorCatalogReport & {
+  errors: ErrorCatalogEntry[];
   skips: ErrorCatalogSkip[];
 };
 
-type ErrorCatalogCacheFile = ErrorCatalog & {
-  version: 2;
-};
+export function errorCatalogReport(catalog: ErrorCatalog): ErrorCatalogReport {
+  return { coverage: catalog.coverage, rethrows: catalog.rethrows };
+}
 
 export type ErrorCatalogConflict = {
   message: string;
@@ -63,16 +75,8 @@ export class ErrorCatalogConflictError extends Error {
   }
 }
 
-type Token =
-  | { kind: "string"; text: string; value: string }
-  | { kind: "word" | "symbol" | "opaque"; text: string };
-
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const ERROR_MESSAGE = /^[A-Z][A-Z0-9_]*$/;
-const DOLLAR_QUOTE_DELIMITER = /^\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/u;
-const WORD_START = /[A-Za-z_\u0080-\u{10FFFF}]/u;
-const WORD_CONTINUE = /[A-Za-z0-9_$\u0080-\u{10FFFF}]/u;
-const NON_EXCEPTION_LEVELS = new Set(["DEBUG", "LOG", "INFO", "NOTICE", "WARNING"]);
 
 export function errorCatalogOutputPath(
   root: string,
@@ -109,15 +113,15 @@ export function readErrorCatalogCache(cacheDir: string): ErrorCatalog {
   if (!raw || typeof raw !== "object") {
     throw new Error(`sqlx-js: error catalog cache is malformed: ${path}`);
   }
-  const file = raw as { version?: unknown; errors?: unknown; coverage?: unknown };
-  if (file.version !== 2) {
+  const { version } = raw as { version?: unknown };
+  if (version !== 2 && version !== 3) {
     throw new Error(`sqlx-js: error catalog cache is stale: ${path}. Run \`sqlx-js prepare\`.`);
   }
-  if (!isErrorCatalog(file)) {
+  if (!isErrorCatalog(raw) || (version === 3) !== (raw.rethrows !== undefined)) {
     throw new Error(`sqlx-js: error catalog cache is malformed: ${path}`);
   }
-  assertCatalog(file, `sqlx-js: error catalog cache is malformed: ${path}`);
-  return { errors: file.errors, coverage: file.coverage, skips: file.skips };
+  assertCatalog(raw, `sqlx-js: error catalog cache is malformed: ${path}`);
+  return { errors: raw.errors, ...errorCatalogReport(raw), skips: raw.skips };
 }
 
 export function writeErrorCatalogCache(cacheDir: string, catalog: ErrorCatalog): void {
@@ -125,7 +129,8 @@ export function writeErrorCatalogCache(cacheDir: string, catalog: ErrorCatalog):
   const stable = stableCatalog(catalog);
   assertCatalog(stable, "sqlx-js: cannot write error catalog cache");
   mkdirSync(dirname(path), { recursive: true });
-  writeAtomic(path, JSON.stringify({ version: 2, ...stable } satisfies ErrorCatalogCacheFile, null, 2) + "\n");
+  const version = stable.rethrows ? 3 : 2;
+  writeAtomic(path, JSON.stringify({ version, ...stable }, null, 2) + "\n");
 }
 
 export function removeErrorCatalogCache(cacheDir: string): void {
@@ -143,23 +148,24 @@ export async function introspectErrorCatalog(
 export function extractErrorCatalog(routines: readonly RoutineErrorSource[]): ErrorCatalog {
   const byMessage = new Map<string, Map<string, Set<string>>>();
   const skips: ErrorCatalogSkip[] = [];
+  const rethrows: RaiseLocation[] = [];
   let routinesWithRaises = 0;
   let raiseExceptions = 0;
   let extractedOccurrences = 0;
   for (const routine of routines) {
-    const statements = raiseStatements(tokenize(routine.source)).filter((statement) =>
-      statement.exception && !(statement.valid && statement.tokens.length === 1)
-    );
-    if (statements.length > 0) routinesWithRaises++;
-    for (const [statementIndex, statement] of statements.entries()) {
-      raiseExceptions++;
-      if (!statement.valid) {
-        skips.push({ routine: routine.signature, statement: statementIndex + 1, reason: "unsupported-form" });
+    let counted = false;
+    for (const [index, statement] of exceptionStatements(routine.source, routine.standardStrings).entries()) {
+      const location = { routine: routine.signature, statement: index + 1 };
+      if (statement.valid && statement.tokens.length === 1) {
+        rethrows.push(location);
         continue;
       }
-      const extracted = extractIdentity(statement.tokens);
+      if (!counted) routinesWithRaises++;
+      counted = true;
+      raiseExceptions++;
+      const extracted = statement.valid ? extractIdentity(statement.tokens) : { reason: "unsupported-form" as const };
       if (!("identity" in extracted)) {
-        skips.push({ routine: routine.signature, statement: statementIndex + 1, reason: extracted.reason });
+        skips.push({ ...location, ...extracted });
         continue;
       }
       const { identity } = extracted;
@@ -194,6 +200,7 @@ export function extractErrorCatalog(routines: readonly RoutineErrorSource[]): Er
       skipped: raiseExceptions - extractedOccurrences,
     },
     skips,
+    rethrows,
   });
 }
 
@@ -216,23 +223,51 @@ export function renderErrorCatalog(catalog: ErrorCatalog): string {
   lines.push("");
   lines.push("export type DbError = (typeof DbErrors)[DbErrorName];");
   lines.push("");
+  if (catalog.rethrows) {
+    const states = new Map<string, string>();
+    for (const skip of catalog.skips) {
+      if (!skip.subtype) continue;
+      const key = skip.subtype === "named-condition" ? skip.condition : skip.sqlState;
+      states.set(key, skip.sqlState);
+    }
+    lines.push("export const DbSqlStates = {");
+    for (const [key, state] of [...states].sort(([a], [b]) => compareText(a, b))) {
+      lines.push(`  ${JSON.stringify(key)}: ${JSON.stringify(state)},`);
+    }
+    lines.push("} as const;", "", "export type DbSqlState = (typeof DbSqlStates)[keyof typeof DbSqlStates];", "");
+  }
   return lines.join("\n");
 }
 
 export function errorCatalogCoverageMessage(catalog: ErrorCatalog): string | undefined {
   const { raiseExceptions, skipped } = catalog.coverage;
   if (skipped === 0) return undefined;
-  return `errorCatalog skipped ${skipped} of ${raiseExceptions} exception-level RAISE statement(s) because their SQLSTATE or symbolic MESSAGE is dynamic or unsupported`;
+  const counts = new Map<string, number>();
+  for (const skip of catalog.skips) {
+    const key = skip.subtype ?? skip.reason;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const groups = ["unsupported-form", "named-condition", "code-only", "dynamic-sqlstate", "dynamic-message", "non-symbolic-message"]
+    .filter((key) => counts.has(key))
+    .map((key) => `${key}: ${counts.get(key)}`);
+  const suffix = catalog.rethrows === undefined
+    ? "; run `sqlx-js prepare` to refresh legacy RAISE details"
+    : catalog.rethrows.length ? `; rethrows: ${catalog.rethrows.length}` : "";
+  return `errorCatalog skipped ${skipped} of ${raiseExceptions} exception-level RAISE statement${raiseExceptions === 1 ? "" : "s"}`
+    + ` (${groups.join(", ")})${suffix}`;
 }
 
 export function errorCatalogSkipMessage(skip: ErrorCatalogSkip): string {
+  const prefix = `RAISE #${skip.statement} skipped: `;
+  if (skip.subtype === "named-condition") return `${prefix}named condition ${skip.condition} (SQLSTATE ${skip.sqlState})`;
+  if (skip.subtype === "code-only") return `${prefix}SQLSTATE ${skip.sqlState} without an explicit MESSAGE`;
   const reason = {
     "dynamic-sqlstate": "SQLSTATE is dynamic or not a plain literal",
     "dynamic-message": "MESSAGE is dynamic or formatted",
     "non-symbolic-message": "MESSAGE is not a symbolic [A-Z][A-Z0-9_]* identity",
     "unsupported-form": "RAISE form is ambiguous or unsupported",
   }[skip.reason];
-  return `RAISE #${skip.statement} skipped: ${reason}`;
+  return prefix + reason;
 }
 
 export function writeErrorCatalogModule(path: string, content: string): void {
@@ -240,13 +275,27 @@ export function writeErrorCatalogModule(path: string, content: string): void {
   writeAtomic(path, content);
 }
 
+function namedCondition(condition: string): SkipDetails {
+  const sqlState = conditionSqlState(condition);
+  return sqlState
+    ? { reason: "unsupported-form", subtype: "named-condition", condition, sqlState }
+    : { reason: "unsupported-form" };
+}
+
 function extractIdentity(tokens: readonly Token[]):
   | { identity: { code: string; message: string } }
-  | { reason: ErrorCatalogSkipReason } {
+  | SkipDetails {
   let cursor = 1;
   if (word(tokens[cursor], "EXCEPTION")) cursor++;
   const first = tokens[cursor];
-  if (!(first?.kind === "string" || word(first, "SQLSTATE") || word(first, "USING"))) {
+  if (!first) return { reason: "unsupported-form" };
+  if (tokens.length === cursor + 1 && !word(first, "SQLSTATE") && !word(first, "USING")) {
+    if (first.kind === "word" && /^[A-Za-z_][A-Za-z_0-9]*$/.test(first.text)) {
+      return namedCondition(first.text.toLowerCase());
+    }
+    if (first.kind === "identifier" && first.text.endsWith('"')) return namedCondition(first.text.slice(1, -1));
+  }
+  if (!(first.kind === "string" || word(first, "SQLSTATE") || word(first, "USING"))) {
     return { reason: "unsupported-form" };
   }
   const usingIndex = findTopLevelWord(tokens, "USING", cursor);
@@ -261,7 +310,7 @@ function extractIdentity(tokens: readonly Token[]):
   let code = optionCode;
   let message = optionMessage;
 
-  if ((first?.kind === "string" && hasOptionMessage) || (word(first, "SQLSTATE") && hasOptionCode)) {
+  if ((first.kind === "string" && hasOptionMessage) || (word(first, "SQLSTATE") && hasOptionCode)) {
     return { reason: "unsupported-form" };
   }
 
@@ -270,7 +319,7 @@ function extractIdentity(tokens: readonly Token[]):
     if (!code && state?.kind === "string" && (usingIndex === cursor + 2 || usingIndex === -1)) {
       code = state.value;
     }
-  } else if (first?.kind === "string") {
+  } else if (first.kind === "string") {
     const staticFormat = usingIndex === cursor + 1
       || (usingIndex === -1 && tokens.length === cursor + 1);
     if (!message && staticFormat) message = first.value;
@@ -281,10 +330,18 @@ function extractIdentity(tokens: readonly Token[]):
   if (
     !code
     && !hasOptionCode
-    && (first?.kind === "string" || word(first, "USING"))
+    && (first.kind === "string" || word(first, "USING"))
   ) code = "P0001";
   if (!code) return { reason: hasOptionCode || word(first, "SQLSTATE") ? "dynamic-sqlstate" : "unsupported-form" };
-  if (!message) return { reason: hasOptionMessage || first?.kind === "string" ? "dynamic-message" : "unsupported-form" };
+  const onlyErrcode = word(first, "USING") && options.length === 1 && optionCode !== undefined;
+  const onlySqlState = word(first, "SQLSTATE") && tokens.length === cursor + 2;
+  if (onlyErrcode || onlySqlState) {
+    if (onlyErrcode && !SQLSTATE.test(code)) return namedCondition(code);
+    if (SQLSTATE.test(code) && code !== "00000") {
+      return { reason: "unsupported-form", subtype: "code-only", sqlState: code };
+    }
+  }
+  if (!message) return { reason: hasOptionMessage || first.kind === "string" ? "dynamic-message" : "unsupported-form" };
   if (!SQLSTATE.test(code) || code === "00000") return { reason: "unsupported-form" };
   if (!ERROR_MESSAGE.test(message)) return { reason: "non-symbolic-message" };
   return { identity: { code, message } };
@@ -308,48 +365,6 @@ function optionLiteral(options: readonly Token[][], name: string): string | unde
 
 function optionPresent(options: readonly Token[][], name: string): boolean {
   return options.some((segment) => word(segment[0], name));
-}
-
-function raiseStatements(tokens: readonly Token[]): Array<{ exception: boolean; valid: boolean; tokens: Token[] }> {
-  const statements: Array<{ exception: boolean; valid: boolean; tokens: Token[] }> = [];
-  for (let index = 0; index < tokens.length; index++) {
-    if (!word(tokens[index], "RAISE") || !raiseStatementBoundary(tokens, index)) continue;
-    const statement: Token[] = [tokens[index]!];
-    const closings: string[] = [];
-    let valid = true;
-    let terminated = false;
-    for (index++; index < tokens.length; index++) {
-      const token = tokens[index]!;
-      if (token.kind === "symbol") {
-        if (token.text === "(") closings.push(")");
-        else if (token.text === "[") closings.push("]");
-        else if (token.text === ")" || token.text === "]") {
-          if (closings.pop() !== token.text) valid = false;
-        } else if (token.text === ";" && closings.length === 0) {
-          terminated = true;
-          break;
-        }
-      }
-      statement.push(token);
-    }
-    const level = statement[1]?.kind === "word" ? statement[1].text.toUpperCase() : undefined;
-    statements.push({
-      exception: !level || !NON_EXCEPTION_LEVELS.has(level),
-      valid: valid && terminated && closings.length === 0,
-      tokens: statement,
-    });
-  }
-  return statements;
-}
-
-function raiseStatementBoundary(tokens: readonly Token[], index: number): boolean {
-  if (index === 0) return true;
-  const previous = tokens[index - 1];
-  return (previous?.kind === "symbol" && previous.text === ";")
-    || word(previous, "BEGIN")
-    || word(previous, "THEN")
-    || word(previous, "ELSE")
-    || word(previous, "LOOP");
 }
 
 function findTopLevelWord(tokens: readonly Token[], expected: string, start: number): number {
@@ -385,118 +400,8 @@ function splitTopLevel(tokens: readonly Token[], separator: string): Token[][] {
   return out;
 }
 
-function tokenize(source: string): Token[] {
-  const tokens: Token[] = [];
-  for (let index = 0; index < source.length;) {
-    const char = source[index]!;
-    if (/\s/.test(char)) {
-      index++;
-      continue;
-    }
-    if (source.startsWith("--", index)) {
-      index = source.indexOf("\n", index + 2);
-      if (index === -1) break;
-      continue;
-    }
-    if (source.startsWith("/*", index)) {
-      index = skipBlockComment(source, index);
-      continue;
-    }
-    const escapedString = (char === "E" || char === "e") && source[index + 1] === "'";
-    if (escapedString || char === "'") {
-      const string = readQuotedString(source, escapedString ? index + 1 : index);
-      tokens.push(string.hasBackslashEscape
-        ? { kind: "opaque", text: source.slice(index, string.end) }
-        : { kind: "string", text: source.slice(index, string.end), value: string.value });
-      index = string.end;
-      continue;
-    }
-    if (char === '"') {
-      const end = skipQuotedIdentifier(source, index);
-      tokens.push({ kind: "opaque", text: source.slice(index, end) });
-      index = end;
-      continue;
-    }
-    if (char === "$") {
-      const delimiter = source.slice(index).match(DOLLAR_QUOTE_DELIMITER)?.[0];
-      if (delimiter) {
-        const close = source.indexOf(delimiter, index + delimiter.length);
-        const end = close === -1 ? source.length : close + delimiter.length;
-        tokens.push({ kind: "opaque", text: source.slice(index, end) });
-        index = end;
-        continue;
-      }
-    }
-    if (WORD_START.test(char)) {
-      let end = index + 1;
-      while (end < source.length && WORD_CONTINUE.test(source[end]!)) end++;
-      tokens.push({ kind: "word", text: source.slice(index, end) });
-      index = end;
-      continue;
-    }
-    const kind = ",;=()[]".includes(char) ? "symbol" : "opaque";
-    tokens.push({ kind, text: char });
-    index++;
-  }
-  return tokens;
-}
-
-function skipBlockComment(source: string, start: number): number {
-  let depth = 1;
-  let index = start + 2;
-  while (index < source.length && depth > 0) {
-    if (source.startsWith("/*", index)) {
-      depth++;
-      index += 2;
-    } else if (source.startsWith("*/", index)) {
-      depth--;
-      index += 2;
-    } else {
-      index++;
-    }
-  }
-  return index;
-}
-
-function readQuotedString(
-  source: string,
-  start: number,
-): { value: string; end: number; hasBackslashEscape: boolean } {
-  let value = "";
-  let index = start + 1;
-  let hasBackslashEscape = false;
-  while (index < source.length) {
-    if (source[index] === "\\" && index + 1 < source.length) {
-      hasBackslashEscape = true;
-      value += source[index + 1]!;
-      index += 2;
-      continue;
-    }
-    if (source[index] === "'") {
-      if (source[index + 1] === "'") {
-        value += "'";
-        index += 2;
-        continue;
-      }
-      return { value, end: index + 1, hasBackslashEscape };
-    }
-    value += source[index]!;
-    index++;
-  }
-  return { value, end: source.length, hasBackslashEscape };
-}
-
-function skipQuotedIdentifier(source: string, start: number): number {
-  let index = start + 1;
-  while (index < source.length) {
-    if (source[index] === '"') {
-      if (source[index + 1] === '"') index += 2;
-      else return index + 1;
-    } else {
-      index++;
-    }
-  }
-  return source.length;
+function compareLocation(a: RaiseLocation, b: RaiseLocation): number {
+  return compareText(a.routine, b.routine) || a.statement - b.statement;
 }
 
 function stableCatalog(catalog: ErrorCatalog): ErrorCatalog {
@@ -505,9 +410,10 @@ function stableCatalog(catalog: ErrorCatalog): ErrorCatalog {
       .map((entry) => ({ ...entry, routines: [...new Set(entry.routines)].sort(compareText) }))
       .sort((a, b) => compareText(a.message, b.message)),
     coverage: { ...catalog.coverage },
+    ...(catalog.rethrows && { rethrows: [...catalog.rethrows].sort(compareLocation) }),
     skips: catalog.skips
       .map((skip) => ({ ...skip }))
-      .sort((a, b) => compareText(a.routine, b.routine) || a.statement - b.statement || compareText(a.reason, b.reason)),
+      .sort((a, b) => compareLocation(a, b) || compareText(a.reason, b.reason)),
   };
 }
 
@@ -520,6 +426,7 @@ function assertCatalog(catalog: ErrorCatalog, prefix: string): void {
     || catalog.errors.length > catalog.coverage.extractedOccurrences
     || (catalog.coverage.extractedOccurrences > 0 && catalog.errors.length === 0)
     || catalog.skips.length !== catalog.coverage.skipped
+    || (catalog.rethrows === undefined && catalog.skips.some((skip) => skip.subtype))
   ) {
     throw new Error(prefix);
   }
@@ -547,25 +454,37 @@ function assertCatalog(catalog: ErrorCatalog, prefix: string): void {
 
 function isErrorCatalog(value: unknown): value is ErrorCatalog {
   if (!value || typeof value !== "object") return false;
-  const catalog = value as { errors?: unknown; coverage?: unknown; skips?: unknown };
+  const catalog = value as { errors?: unknown; coverage?: unknown; skips?: unknown; rethrows?: unknown };
   if (!Array.isArray(catalog.errors) || !catalog.errors.every(isErrorCatalogEntry)) return false;
   if (!Array.isArray(catalog.skips) || !catalog.skips.every(isErrorCatalogSkip)) return false;
+  if (catalog.rethrows !== undefined && (!Array.isArray(catalog.rethrows) || !catalog.rethrows.every(isRaiseLocation))) return false;
   if (!catalog.coverage || typeof catalog.coverage !== "object") return false;
   const coverage = catalog.coverage as Record<string, unknown>;
   return ["routinesWithRaises", "raiseExceptions", "extractedOccurrences", "skipped"]
     .every((key) => Number.isSafeInteger(coverage[key]) && (coverage[key] as number) >= 0);
 }
 
-function isErrorCatalogSkip(value: unknown): value is ErrorCatalogSkip {
+function isRaiseLocation(value: unknown): value is RaiseLocation {
   if (!value || typeof value !== "object") return false;
   const skip = value as Record<string, unknown>;
   return typeof skip.routine === "string"
     && skip.routine.length > 0
     && Number.isSafeInteger(skip.statement)
-    && (skip.statement as number) >= 1
-    && ["dynamic-sqlstate", "dynamic-message", "non-symbolic-message", "unsupported-form"].includes(
-      skip.reason as string,
-    );
+    && (skip.statement as number) >= 1;
+}
+
+function isErrorCatalogSkip(value: unknown): value is ErrorCatalogSkip {
+  if (!isRaiseLocation(value)) return false;
+  const skip = value as Record<string, unknown>;
+  if (skip.subtype === undefined) {
+    return skip.condition === undefined && skip.sqlState === undefined
+      && ["dynamic-sqlstate", "dynamic-message", "non-symbolic-message", "unsupported-form"].includes(skip.reason as string);
+  }
+  if (skip.reason !== "unsupported-form" || typeof skip.sqlState !== "string"
+    || !SQLSTATE.test(skip.sqlState) || skip.sqlState === "00000") return false;
+  if (skip.subtype === "code-only") return skip.condition === undefined;
+  return skip.subtype === "named-condition" && typeof skip.condition === "string"
+    && skip.condition === skip.condition.toLowerCase() && conditionSqlState(skip.condition) === skip.sqlState;
 }
 
 function isErrorCatalogEntry(value: unknown): value is ErrorCatalogEntry {
@@ -576,10 +495,6 @@ function isErrorCatalogEntry(value: unknown): value is ErrorCatalogEntry {
     && Array.isArray(entry.routines)
     && entry.routines.length > 0
     && entry.routines.every((routine) => typeof routine === "string" && routine.length > 0);
-}
-
-function word(token: Token | undefined, expected: string): boolean {
-  return token?.kind === "word" && token.text.toUpperCase() === expected;
 }
 
 function compareText(a: string, b: string): number {

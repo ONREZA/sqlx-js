@@ -464,7 +464,7 @@ import {
 } from "@onreza/sqlx-js";
 import { db } from "./db.js";
 // Generated when errorCatalog is configured.
-import { DbErrors } from "./database/db-errors.js";
+import { DbErrors, DbSqlStates } from "./database/db-errors.js";
 
 const { sql } = db;
 
@@ -479,6 +479,7 @@ try {
   if (e instanceof TransactionTimeoutError) console.error(e.timeoutMs, e.outcome);
   if (isPgError(e, SQLSTATE.uniqueViolation)) console.error("duplicate:", e.constraint);
   if (isPgError(e, DbErrors.PAYMENT_INVALID)) console.error("invalid payment");
+  if (isPgError(e, DbSqlStates.no_data_found)) console.error("P0002", e.message);
   throw e;
 }
 ```

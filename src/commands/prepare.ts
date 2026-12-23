@@ -73,6 +73,8 @@ import {
   ErrorCatalogConflictError,
   errorCatalogCacheExists,
   errorCatalogOutputPath,
+  errorCatalogReport,
+  type ErrorCatalogReport,
   introspectErrorCatalog,
   readErrorCatalogCache,
   renderErrorCatalog,
@@ -93,6 +95,7 @@ import {
 import {
   addFunctionContractDiagnostics,
   errorCatalogDiagnostics,
+  reportRethrows,
   executionIntentDiagnostics,
   fatal,
   formatPrepareDiagnostic,
@@ -150,6 +153,7 @@ export type PrepareResult = {
   functions: number;
   enums: number;
   databaseErrors: number;
+  errorCatalog?: ErrorCatalogReport;
   diagnostics: PrepareDiagnostic[];
 };
 
@@ -948,6 +952,7 @@ export async function prepareOnce(
       diagnostics.push(diagnostic);
       err(formatPrepareDiagnostic(diagnostic));
     }
+    reportRethrows(errorCatalog, err);
   }
   let pruned: number;
   try {
@@ -998,6 +1003,7 @@ export async function prepareOnce(
     functions: functions.length,
     enums: enumCount,
     databaseErrors: errorCatalog?.errors.length ?? 0,
+    ...(errorCatalog && { errorCatalog: errorCatalogReport(errorCatalog) }),
     diagnostics,
   };
 }

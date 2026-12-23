@@ -152,6 +152,7 @@ test("error catalog diagnostics keep summary and routine details aligned", () =>
       extractedOccurrences: 0,
       skipped: 2,
     },
+    rethrows: [],
     skips: [
       { routine: "billing.charge(pg_catalog.uuid)", statement: 1, reason: "dynamic-sqlstate" },
       { routine: "billing.charge(pg_catalog.uuid)", statement: 2, reason: "dynamic-message" },
@@ -161,13 +162,14 @@ test("error catalog diagnostics keep summary and routine details aligned", () =>
       severity: "warning",
       phase: "cache",
       code: "error-catalog-partial",
-      message: "errorCatalog skipped 2 of 2 exception-level RAISE statement(s) because their SQLSTATE or symbolic MESSAGE is dynamic or unsupported",
+      message: "errorCatalog skipped 2 of 2 exception-level RAISE statements (dynamic-sqlstate: 1, dynamic-message: 1)",
     },
     {
       severity: "warning",
       phase: "cache",
       code: "error-catalog-dynamic-sqlstate",
       functionSignature: "billing.charge(pg_catalog.uuid)",
+      statement: 1,
       message: "RAISE #1 skipped: SQLSTATE is dynamic or not a plain literal",
     },
     {
@@ -175,6 +177,7 @@ test("error catalog diagnostics keep summary and routine details aligned", () =>
       phase: "cache",
       code: "error-catalog-dynamic-message",
       functionSignature: "billing.charge(pg_catalog.uuid)",
+      statement: 2,
       message: "RAISE #2 skipped: MESSAGE is dynamic or formatted",
     },
   ]);
@@ -216,4 +219,29 @@ test("expected parse-only validation remains visible without a warning", () => {
     expect.objectContaining({ file: "runner.ts", phase: "plan", severity: "error" }),
   ]);
   expect(planningValidationTag("parse-only", [site, unacknowledged])).toBe(" [parse-only]");
+});
+
+test("partial coverage groups details in the CLI and puts unknown forms first", () => {
+  const diagnostics = errorCatalogDiagnostics({
+    errors: [],
+    coverage: { routinesWithRaises: 1, raiseExceptions: 3, extractedOccurrences: 0, skipped: 3 },
+    rethrows: [{ routine: "app.f()", statement: 2 }],
+    skips: [
+      { routine: "app.a()", statement: 1, reason: "unsupported-form", subtype: "code-only", sqlState: "KQ001" },
+      { routine: "app.a()", statement: 2, reason: "unsupported-form", subtype: "code-only", sqlState: "KQ001" },
+      { routine: "app.a()", statement: 3, reason: "unsupported-form" },
+    ],
+  }, "introspect");
+  expect(diagnostics).toHaveLength(4);
+  expect(diagnostics[0]?.message).toContain("(unsupported-form: 1, code-only: 2); rethrows: 1");
+  expect(diagnostics[1]?.statement).toBe(3);
+  expect(diagnostics[1]?.subtype).toBeUndefined();
+  expect(formatPrepareDiagnosticCounts(diagnostics)).toBe("1 warning (introspect: 1), 0 errors");
+});
+
+test("a rethrow alone never creates a partial coverage warning", () => {
+  expect(errorCatalogDiagnostics({
+    errors: [], skips: [], rethrows: [{ routine: "app.f()", statement: 1 }],
+    coverage: { routinesWithRaises: 0, raiseExceptions: 0, extractedOccurrences: 0, skipped: 0 },
+  }, "cache")).toEqual([]);
 });

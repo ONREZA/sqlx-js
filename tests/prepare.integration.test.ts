@@ -1730,7 +1730,8 @@ export default {
       expect(isPgError(raised, generated.DbErrors.PAYMENT_INVALID)).toBe(true);
       const errorCatalog = JSON.parse(readFileSync(cachePath, "utf8"));
       expect(errorCatalog).toEqual({
-        version: 2,
+        version: 3,
+        rethrows: [],
         errors: [{
           code: "22023",
           message: "PAYMENT_INVALID",

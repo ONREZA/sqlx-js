@@ -357,3 +357,135 @@ test("does not read an error catalog through a managed-directory symlink", () =>
 
   expect(() => readErrorCatalogCache(cacheDir)).toThrow(/must not be a symbolic link/);
 });
+
+test("source ordinals include rethrows, while coverage counts only new exceptions", () => {
+  const catalog = extractErrorCatalog([
+    routine("BEGIN NULL; EXCEPTION WHEN OTHERS THEN RAISE; END", "rethrow_only"),
+    routine(`BEGIN
+      RAISE NOTICE 'not an error';
+      BEGIN NULL; EXCEPTION WHEN OTHERS THEN RAISE /* original */; END;
+      RAISE EXCEPTION 'SOME_KEY';
+      RAISE EXCEPTION NO_DATA_FOUND;
+      RAISE no_data_found;
+      RAISE SQLSTATE '22023';
+      RAISE EXCEPTION USING ERRCODE = '22023';
+    END`),
+  ]);
+
+  const signature = "billing.charge(payment_id uuid)";
+  expect(catalog.rethrows).toEqual([
+    { routine: signature, statement: 1 },
+    { routine: "billing.rethrow_only(payment_id uuid)", statement: 1 },
+  ]);
+  expect(catalog.coverage).toEqual({ routinesWithRaises: 1, raiseExceptions: 5, extractedOccurrences: 1, skipped: 4 });
+  expect(catalog.skips).toEqual([
+    ...[3, 4].map((statement) => ({
+      routine: signature, statement, reason: "unsupported-form", subtype: "named-condition",
+      condition: "no_data_found", sqlState: "P0002",
+    })),
+    ...[5, 6].map((statement) => ({
+      routine: signature, statement, reason: "unsupported-form", subtype: "code-only", sqlState: "22023",
+    })),
+  ]);
+  const generated = renderErrorCatalog(catalog);
+  expect(generated).toContain('export const DbSqlStates = {\n  "22023": "22023",\n  "no_data_found": "P0002",\n} as const;');
+  expect(generated).toContain('SOME_KEY: { code: "P0001", message: "SOME_KEY" }');
+  const dir = mkdtempSync(join(tmpdir(), "sqlx-js-error-details-"));
+  dirs.push(dir);
+  writeErrorCatalogCache(dir, catalog);
+  expect(readErrorCatalogCache(dir)).toEqual(catalog);
+});
+
+test("unknown, extended and incomplete forms stay visible without guessed SQLSTATEs", () => {
+  const catalog = extractErrorCatalog([routine(`BEGIN
+    RAISE unknown_condition;
+    RAISE no_data_found USING MESSAGE = 'KEY';
+    RAISE SQLSTATE '00000';
+    RAISE SQLSTATE 'P1234' USING DETAIL = 'more';
+    RAISE USING ERRCODE = 'P1234', DETAIL = 'more';
+    RAISE EXCEPTION;
+    RAISE`)]);
+  expect(catalog.rethrows).toEqual([]);
+  expect(catalog.skips).toEqual(Array.from({ length: 7 }, (_, index) => ({
+    routine: "billing.charge(payment_id uuid)", statement: index + 1, reason: "unsupported-form",
+  })));
+  expect(renderErrorCatalog(catalog)).toContain("export const DbSqlStates = {\n} as const;");
+});
+
+test("legacy caches retain their original module and unclassified skips", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sqlx-js-error-legacy-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "errors"));
+  const file = {
+    version: 2, errors: [],
+    coverage: { routinesWithRaises: 1, raiseExceptions: 1, extractedOccurrences: 0, skipped: 1 },
+    skips: [{ routine: "billing.charge()", statement: 1, reason: "unsupported-form" }],
+  };
+  writeFileSync(join(dir, "errors/errors.json"), JSON.stringify(file));
+  const legacy = readErrorCatalogCache(dir);
+  expect(legacy.rethrows).toBeUndefined();
+  expect(legacy.skips).toEqual(file.skips);
+  expect(renderErrorCatalog(legacy)).not.toContain("DbSqlStates");
+  writeErrorCatalogCache(dir, legacy);
+  expect(JSON.parse(readFileSync(join(dir, "errors/errors.json"), "utf8"))).toEqual(file);
+});
+
+test("rejects malformed or contradictory cached SQLSTATE details before generation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sqlx-js-error-invalid-details-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "errors"));
+  const catalog = extractErrorCatalog([routine("BEGIN RAISE no_data_found; END")]);
+  const skip = catalog.skips[0]!;
+  for (const patch of [
+    { rethrows: undefined },
+    { rethrows: [{ routine: skip.routine, statement: 0 }] },
+    { skips: [{ ...skip, reason: "dynamic-message" }] },
+    { skips: [{ ...skip, sqlState: "22023" }] },
+    { skips: [{ ...skip, subtype: "other" }] },
+    { skips: [{ ...skip, subtype: "code-only", condition: undefined, sqlState: "00000" }] },
+  ]) {
+    writeFileSync(join(dir, "errors/errors.json"), JSON.stringify({ version: 3, ...catalog, ...patch }));
+    expect(() => readErrorCatalogCache(dir)).toThrow(/malformed/);
+  }
+});
+
+test("standard strings and escape strings preserve statement boundaries", () => {
+  const catalog = extractErrorCatalog([
+    routine(String.raw`BEGIN PERFORM '\'; PERFORM 'test; RAISE no_data_found;'; RAISE lock_not_available; END`),
+    routine(String.raw`BEGIN PERFORM E'\'; RAISE no_data_found;'; RAISE; END`, "escaped"),
+    {
+      ...routine(String.raw`BEGIN PERFORM '\'; RAISE no_data_found;'; RAISE; END`, "legacy"),
+      standardStrings: false,
+    },
+  ]);
+  expect(catalog.skips).toEqual([{
+    routine: "billing.charge(payment_id uuid)", statement: 1, reason: "unsupported-form",
+    subtype: "named-condition", condition: "lock_not_available", sqlState: "55P03",
+  }]);
+  expect(catalog.rethrows).toHaveLength(2);
+});
+
+test("quoted identifiers and ERRCODE names match PostgreSQL case rules", () => {
+  const catalog = extractErrorCatalog([routine(`BEGIN
+    RAISE "no_data_found";
+    RAISE "NO_DATA_FOUND";
+    RAISE USING ERRCODE = 'no_data_found';
+    RAISE USING ERRCODE = 'NO_DATA_FOUND';
+  END`)]);
+  expect(catalog.skips.map((skip) => skip.subtype)).toEqual(["named-condition", undefined, "named-condition", undefined]);
+});
+
+test("continued escape strings retain their escape mode across newlines and line comments", () => {
+  const catalog = extractErrorCatalog([routine(String.raw`BEGIN
+    PERFORM E'prefix'
+      '\'; RAISE no_data_found;';
+    PERFORM E'prefix' -- comment
+      'middle'
+      '\'; RAISE no_data_found;';
+    RAISE unique_violation;
+  END`)]);
+  expect(catalog.skips).toEqual([{
+    routine: "billing.charge(payment_id uuid)", statement: 1, reason: "unsupported-form",
+    subtype: "named-condition", condition: "unique_violation", sqlState: "23505",
+  }]);
+});

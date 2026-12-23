@@ -300,6 +300,7 @@ export async function runWatch(opts: WatchOptions): Promise<void> {
       functions: result.functions,
       enums: result.enums,
       databaseErrors: result.databaseErrors,
+      errorCatalog: result.errorCatalog,
       ...(durationMs === undefined ? {} : { durationMs }),
     });
   };
