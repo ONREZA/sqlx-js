@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.42.0](https://github.com/ONREZA/sqlx-js/compare/v0.41.0...v0.42.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **prepare:** Run a full live sqlx-js prepare for generator revision 35. Deploy the regenerated artifacts with the matching runtime even when the error catalog is disabled.
+
+### Features
+
+* **prepare:** classify RAISE statements ([#129](https://github.com/ONREZA/sqlx-js/issues/129)) ([a2c2eda](https://github.com/ONREZA/sqlx-js/commit/a2c2eda34f221610f7f5d57e27dcc522717f94c2))
+
 ## [0.41.0](https://github.com/ONREZA/sqlx-js/compare/v0.40.0...v0.41.0) (2026-12-20)
 
 
