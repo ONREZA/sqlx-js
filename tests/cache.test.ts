@@ -439,3 +439,16 @@ test("Cache rejects non-boolean native read hints", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("query IDs retain literal contents and SQL following CR comments", () => {
+  const literal = String.raw`'\'; $inside -- text'`;
+  const query = "SELECT E'prefix'\n " + literal + ", $outside";
+  expect(fingerprint(query)).not.toBe(fingerprint(query.replace("text", "other")));
+  expect(fingerprint(query)).not.toBe(fingerprint(query.replace("$outside", "$changed")));
+  expect(fingerprint(query)).toBe(fingerprint(query.replace("\n ", " -- comment\r\n   ")));
+  expect(fingerprint("SELECT 1 -- comment\r, $outside")).toBe(fingerprint("SELECT 1 , $outside"));
+  expect(fingerprint("SELECT 1 -- comment\r, $outside")).not.toBe(fingerprint("SELECT 1 -- comment\r, $other"));
+  expect(fingerprint("SELECT 'x' -- continued\r'y'")).toBe(fingerprint("SELECT 'x'\n'y'"));
+  expect(fingerprint("SELECT 'x'\n'y'")).not.toBe(fingerprint("SELECT 'x' 'y'"));
+  expect(fingerprint("SELECT a\u00a0b")).not.toBe(fingerprint("SELECT a b"));
+});

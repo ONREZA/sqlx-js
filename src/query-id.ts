@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   isEscapeStringPrefix,
   isIdentifierContinuation,
+  isSqlWhitespace,
   readBlockComment,
   readDollarQuoted,
   readLineComment,
@@ -28,9 +29,15 @@ function normalizeQuery(query: string): string {
     if (out.length > 0) pendingSpace = true;
   };
 
+  const emitFragment = (start: number, end: number) => {
+    // A newline joins string fragments in PostgreSQL. A space alone does not.
+    if (start !== i) out += "\n";
+    emit(query.slice(start, end));
+  };
+
   while (i < query.length) {
     const ch = query[i]!;
-    if (/\s/.test(ch)) {
+    if (isSqlWhitespace(ch)) {
       markSpace();
       i++;
       continue;
@@ -46,9 +53,7 @@ function normalizeQuery(query: string): string {
       continue;
     }
     if (ch === "'") {
-      const next = readSingleQuoted(query, i, isEscapeStringPrefix(query, i));
-      emit(query.slice(i, next));
-      i = next;
+      i = readSingleQuoted(query, i, isEscapeStringPrefix(query, i), emitFragment).end;
       continue;
     }
     if (ch === "\"") {
@@ -58,10 +63,10 @@ function normalizeQuery(query: string): string {
       continue;
     }
     if (ch === "$") {
-      const next = i === 0 || !isIdentifierContinuation(query[i - 1]!) ? readDollarQuoted(query, i) : null;
-      if (next !== null) {
-        emit(query.slice(i, next));
-        i = next;
+      const quoted = i === 0 || !isIdentifierContinuation(query[i - 1]!) ? readDollarQuoted(query, i) : null;
+      if (quoted) {
+        emit(query.slice(i, quoted.end));
+        i = quoted.end;
         continue;
       }
     }

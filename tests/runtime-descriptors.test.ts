@@ -150,3 +150,14 @@ test("native read descriptors preserve zero-parameter queries and reject malform
   artifact.queries[id].nativeRead = "true";
   expect(() => prepareRuntimeDescriptors(artifact)).toThrow(/malformed/);
 });
+
+test("continued strings cannot hide distinct parameter contracts from the descriptor", () => {
+  const prefix = "SELECT E'prefix'\n" + String.raw`'\'; -- text', `;
+  const a = prefix + "$1::int4";
+  const b = prefix + "$1::text";
+  const artifact = JSON.parse(renderRuntimeDescriptors([entry(a, [23]), entry(b, [25])], "config-hash"));
+  const { queries } = prepareRuntimeDescriptors(artifact);
+  expect(queries.size).toBe(2);
+  expect(queries.get(fingerprint(a))?.params).toEqual([23]);
+  expect(queries.get(fingerprint(b))?.params).toEqual([25]);
+});

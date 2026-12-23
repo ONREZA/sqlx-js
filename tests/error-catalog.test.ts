@@ -13,6 +13,7 @@ import {
   writeErrorCatalogCache,
   writeErrorCatalogModule,
   type RoutineErrorSource,
+  type ErrorCatalogSkip,
 } from "../src/error-catalog";
 import type { PgClient } from "../src/pg/wire";
 import { assertDistinctPrepareGeneratedOutputs } from "../src/prepare-artifacts";
@@ -201,6 +202,7 @@ test("reports every conflicting symbolic message with SQLSTATE and routine prove
 
 test("renders a stable runtime error catalog", () => {
   expect(renderErrorCatalog({
+    version: 2,
     coverage: { routinesWithRaises: 1, raiseExceptions: 1, extractedOccurrences: 1, skipped: 0 },
     skips: [],
     errors: [{
@@ -229,6 +231,8 @@ test("round-trips the versioned cache and generated module", () => {
     errorCatalog: { output: "src/db-errors.ts", schemas: ["billing"] },
   })!;
   const catalog = {
+    version: 3 as const,
+    rethrows: [],
     coverage: { routinesWithRaises: 1, raiseExceptions: 1, extractedOccurrences: 1, skipped: 0 },
     skips: [],
     errors: [{
@@ -272,6 +276,8 @@ test("focused prepare requires the configured error catalog cache", () => {
 
   expect(() => assertFocusedPrepareCatalogs(config, cacheDir)).toThrow(/error catalog cache is missing/);
   writeErrorCatalogCache(cacheDir, {
+    version: 3,
+    rethrows: [],
     errors: [],
     coverage: { routinesWithRaises: 0, raiseExceptions: 0, extractedOccurrences: 0, skipped: 0 },
     skips: [],
@@ -379,11 +385,11 @@ test("source ordinals include rethrows, while coverage counts only new exception
   ]);
   expect(catalog.coverage).toEqual({ routinesWithRaises: 1, raiseExceptions: 5, extractedOccurrences: 1, skipped: 4 });
   expect(catalog.skips).toEqual([
-    ...[3, 4].map((statement) => ({
+    ...[3, 4].map((statement): ErrorCatalogSkip => ({
       routine: signature, statement, reason: "unsupported-form", subtype: "named-condition",
       condition: "no_data_found", sqlState: "P0002",
     })),
-    ...[5, 6].map((statement) => ({
+    ...[5, 6].map((statement): ErrorCatalogSkip => ({
       routine: signature, statement, reason: "unsupported-form", subtype: "code-only", sqlState: "22023",
     })),
   ]);
@@ -419,7 +425,7 @@ test("legacy caches retain their original module and unclassified skips", () => 
   const file = {
     version: 2, errors: [],
     coverage: { routinesWithRaises: 1, raiseExceptions: 1, extractedOccurrences: 0, skipped: 1 },
-    skips: [{ routine: "billing.charge()", statement: 1, reason: "unsupported-form" }],
+    skips: [{ routine: "billing.charge()", statement: 1, reason: "unsupported-form" as const }],
   };
   writeFileSync(join(dir, "errors/errors.json"), JSON.stringify(file));
   const legacy = readErrorCatalogCache(dir);
@@ -444,7 +450,7 @@ test("rejects malformed or contradictory cached SQLSTATE details before generati
     { skips: [{ ...skip, subtype: "other" }] },
     { skips: [{ ...skip, subtype: "code-only", condition: undefined, sqlState: "00000" }] },
   ]) {
-    writeFileSync(join(dir, "errors/errors.json"), JSON.stringify({ version: 3, ...catalog, ...patch }));
+    writeFileSync(join(dir, "errors/errors.json"), JSON.stringify({ ...catalog, ...patch }));
     expect(() => readErrorCatalogCache(dir)).toThrow(/malformed/);
   }
 });
@@ -488,4 +494,54 @@ test("continued escape strings retain their escape mode across newlines and line
     routine: "billing.charge(payment_id uuid)", statement: 1, reason: "unsupported-form",
     subtype: "named-condition", condition: "unique_violation", sqlState: "23505",
   }]);
+});
+
+test("literal RAISE options support both assignment operators and dollar quotes", () => {
+  const catalog = extractErrorCatalog([routine(`BEGIN
+    RAISE USING ERRCODE := 'P5678';
+    RAISE USING ERRCODE := 'no_data_found';
+    RAISE SQLSTATE $code$P5678$code$;
+    RAISE EXCEPTION USING ERRCODE := $$22023$$, MESSAGE := $tag$BAD_KEY$tag$;
+    RAISE 'ERROR: %', value USING ERRCODE := 'unique_violation';
+    RAISE USING ERRCODE := 'P5678', ERRCODE = 'P5679';
+    RAISE USING MESSAGE = '';
+  END`)]);
+  expect(catalog.errors).toEqual([{ code: "22023", message: "BAD_KEY", routines: ["billing.charge(payment_id uuid)"] }]);
+  expect(catalog.skips.map((skip) => skip.subtype ?? skip.reason)).toEqual([
+    "code-only", "named-condition", "code-only", "dynamic-message", "unsupported-form", "non-symbolic-message",
+  ]);
+  expect(renderErrorCatalog(catalog)).toContain('"P5678": "P5678"');
+  expect(renderErrorCatalog(catalog)).toContain('"no_data_found": "P0002"');
+});
+
+test("a CR ends a line comment before the next dollar-quoted literal", () => {
+  const catalog = extractErrorCatalog([routine("BEGIN -- comment\rPERFORM $x$\n; RAISE no_data_found; $x$; RAISE 'REAL'; END")]);
+  expect(catalog.skips).toEqual([]);
+  expect(catalog.errors.map((error) => error.message)).toEqual(["REAL"]);
+});
+
+test("declarations and references to a variable called raise preserve exception numbering", () => {
+  const catalog = extractErrorCatalog([routine(`DECLARE x boolean; raise boolean := true;
+    BEGIN
+      raise := true;
+      PERFORM CASE WHEN true THEN raise ELSE false END;
+      <<nested>>
+      DECLARE y integer; raise text;
+      BEGIN raise := 'test'; END;
+      IF (CASE WHEN true THEN raise ELSE false END) THEN RAISE no_data_found; END IF;
+    END`)]);
+  expect(catalog.skips).toHaveLength(1);
+  expect(catalog.skips[0]).toMatchObject({ statement: 1, subtype: "named-condition", sqlState: "P0002" });
+});
+
+test("cache locations cannot be both a skipped exception and a rethrow", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sqlx-js-error-duplicate-location-"));
+  dirs.push(dir);
+  const catalog = extractErrorCatalog([routine("BEGIN RAISE no_data_found; END")]);
+  const { routine: signature, statement } = catalog.skips[0]!;
+  mkdirSync(join(dir, "errors"));
+  writeFileSync(join(dir, "errors/errors.json"), JSON.stringify({
+    ...catalog, rethrows: [{ routine: signature, statement }],
+  }));
+  expect(() => readErrorCatalogCache(dir)).toThrow(/duplicate RAISE #1/);
 });

@@ -59,3 +59,14 @@ test("rewritten PostgreSQL positions map back to the source query", () => {
   expect(originalPosition(rewritten, rewritten.query.indexOf("broken") + 1)).toBe(21);
   expect(originalPosition(rewritten, rewritten.query.length + 1)).toBe("SELECT $long_name + broken".length + 1);
 });
+
+test.each(["\n", "\r", "\r\n"])("line comments and continued escape strings respect %j", (newline) => {
+  const prefix = "SELECT E'prefix' -- ignored $comment" + newline
+    + String.raw`  '\'; $inside -- $1'` + ", -- $hidden" + newline;
+  const rewritten = rewriteNamedParameters(prefix + "$outside, $outside");
+  expect(rewritten.query).toBe(prefix + "$1, $1");
+  expect(rewritten.names).toEqual(["outside"]);
+  expect(rewritten.positionalCount).toBe(0);
+  expect(originalPosition(rewritten, prefix.length + 5)).toBe(prefix.length + 11);
+  expect(rewriteNamedParameters(prefix + "$2").positionalCount).toBe(2);
+});

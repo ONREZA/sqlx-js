@@ -122,13 +122,20 @@ test.skipIf(!available)("error catalog reports rethrows separately and emits SQL
         EXCEPTION WHEN OTHERS THEN
           RAISE;
         END;
-        RAISE EXCEPTION USING ERRCODE = 'KQ001';
+        RAISE EXCEPTION USING ERRCODE := $code$KQ001$code$;
       END;
       $$;
     `);
     const version = await client.simpleQuery("SHOW server_version_num");
     const legacyStrings = Number(new TextDecoder().decode(version.rows[0]![0]!)) < 190000;
     await client.simpleQuery(String.raw`
+      CREATE FUNCTION ${schema}.variable_named_raise() RETURNS void LANGUAGE plpgsql AS $$
+      DECLARE x boolean; raise boolean := true;
+      BEGIN
+        x := CASE WHEN true THEN raise ELSE false END;
+        IF x THEN RAISE no_data_found; END IF;
+      END;
+      $$;
       CREATE FUNCTION ${schema}.standard_strings() RETURNS void
       LANGUAGE plpgsql SET standard_conforming_strings = on AS $$
       BEGIN
@@ -143,12 +150,25 @@ test.skipIf(!available)("error catalog reports rethrows separately and emits SQL
       LANGUAGE plpgsql SET standard_conforming_strings = ${legacyStrings ? "off" : "on"} AS $$
       BEGIN
         PERFORM ${legacyStrings ? "" : "E"}'\'; RAISE unique_violation;';
-        RAISE USING ERRCODE = 'no_data_found';
+        RAISE USING ERRCODE := 'no_data_found';
       END;
       $$;
     `);
+    const overloads = ["oidvector", "oid[]", "int2vector", "int2[]"];
+    for (const type of overloads) {
+      await client.simpleQuery(`
+        CREATE FUNCTION ${schema}.overloaded(${type}) RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN RAISE no_data_found; END;
+        $$;
+      `);
+    }
     const expanded = JSON.parse(prepare("--json").stdout);
-    for (const name of ["standard_strings", "escaped_strings"]) {
+    for (const type of overloads) {
+      expect(expanded.diagnostics).toContainEqual(expect.objectContaining({
+        functionSignature: `${schema}.overloaded(pg_catalog.${type})`, statement: 1, subtype: "named-condition",
+      }));
+    }
+    for (const name of ["standard_strings", "escaped_strings", "variable_named_raise"]) {
       expect(expanded.diagnostics).toContainEqual(expect.objectContaining({
         functionSignature: `${schema}.${name}()`, statement: 1, subtype: "named-condition", sqlState: "P0002",
       }));
@@ -165,6 +185,7 @@ test.skipIf(!available)("error catalog reports rethrows separately and emits SQL
     expect(DbSqlStates).toEqual({ no_data_found: "P0002", P7504: "P7504", KQ001: "KQ001" });
     for (const [call, expected] of [
       ["example_catalog(NULL)", DbSqlStates.no_data_found],
+      ["variable_named_raise()", DbSqlStates.no_data_found],
       ["code_only(true)", DbSqlStates.P7504],
       ["code_only(false)", DbSqlStates.KQ001],
     ]) {

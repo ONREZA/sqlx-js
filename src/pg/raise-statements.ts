@@ -1,18 +1,43 @@
+import {
+  isIdentifierContinuation,
+  isSqlWhitespace,
+  readBlockComment,
+  readDollarQuoted,
+  readLineComment,
+  readQuotedIdentifier,
+  readSingleQuoted,
+} from "../sql-lex";
+
 export type Token =
   | { kind: "string"; text: string; value: string }
   | { kind: "word" | "identifier" | "symbol" | "opaque"; text: string };
 
-const DOLLAR_QUOTE_DELIMITER = /^\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/u;
-const WORD_START = /[A-Za-z_\u0080-\u{10FFFF}]/u;
-const WORD_CONTINUE = /[A-Za-z0-9_$\u0080-\u{10FFFF}]/u;
+const WORD_START = /[A-Za-z_\u0080-\uFFFF]/;
 const NON_EXCEPTION_LEVELS = new Set(["DEBUG", "LOG", "INFO", "NOTICE", "WARNING"]);
 
 export function exceptionStatements(source: string, standardStrings = true): Array<{ valid: boolean; tokens: Token[] }> {
   const tokens = tokenize(source, standardStrings);
   const statements: Array<{ valid: boolean; tokens: Token[] }> = [];
+  let depth = 0;
+  let declaring = false;
   for (let index = 0; index < tokens.length; index++) {
-    if (!word(tokens[index], "RAISE") || !raiseStatementBoundary(tokens, index)) continue;
-    const statement: Token[] = [tokens[index]!];
+    const current = tokens[index]!;
+    if (current.kind === "symbol") {
+      if (current.text === "(" || current.text === "[") depth++;
+      else if (current.text === ")" || current.text === "]") depth = Math.max(0, depth - 1);
+    }
+    if (depth) continue;
+    if (word(current, "BEGIN")) declaring = false;
+    if (word(current, "DECLARE") && (statementStart(tokens, index)
+      || (tokens[index - 2]?.text === ">" && tokens[index - 1]?.text === ">"))) {
+      declaring = true;
+    }
+    if (declaring || !word(current, "RAISE") || !statementStart(tokens, index)) continue;
+    // RAISE is unreserved and can also be an assignment target or a CASE result.
+    const next = tokens[index + 1];
+    if (next && ["=", ":=", "[", "."].includes(next.text)) continue;
+    if (word(next, "ELSE") || word(next, "END") || word(next, "WHEN")) continue;
+    const statement: Token[] = [current];
     const closings: string[] = [];
     let valid = true;
     let terminated = false;
@@ -40,7 +65,7 @@ export function exceptionStatements(source: string, standardStrings = true): Arr
   return statements;
 }
 
-function raiseStatementBoundary(tokens: readonly Token[], index: number): boolean {
+function statementStart(tokens: readonly Token[], index: number): boolean {
   if (index === 0) return true;
   const previous = tokens[index - 1];
   return (previous?.kind === "symbol" && previous.text === ";")
@@ -54,49 +79,57 @@ function tokenize(source: string, standardStrings: boolean): Token[] {
   const tokens: Token[] = [];
   for (let index = 0; index < source.length;) {
     const char = source[index]!;
-    if (/\s/.test(char)) {
+    if (isSqlWhitespace(char)) {
       index++;
       continue;
     }
     if (source.startsWith("--", index)) {
-      index = source.indexOf("\n", index + 2);
-      if (index === -1) break;
+      index = readLineComment(source, index);
       continue;
     }
     if (source.startsWith("/*", index)) {
-      index = skipBlockComment(source, index);
+      index = readBlockComment(source, index);
       continue;
     }
     const escapedString = (char === "E" || char === "e") && source[index + 1] === "'";
     if (escapedString || char === "'") {
-      const string = readQuotedString(source, escapedString ? index + 1 : index, escapedString || !standardStrings);
-      tokens.push(string.opaque
-        ? { kind: "opaque", text: source.slice(index, string.end) }
-        : { kind: "string", text: source.slice(index, string.end), value: string.value });
-      index = string.end;
+      const quote = escapedString ? index + 1 : index;
+      const { end, plain } = readSingleQuoted(source, quote, escapedString || !standardStrings);
+      const text = source.slice(index, end);
+      tokens.push(plain
+        ? { kind: "string", text, value: source.slice(quote + 1, end - 1).replaceAll("''", "'") }
+        : { kind: "opaque", text });
+      index = end;
       continue;
     }
     if (char === '"') {
-      const end = skipQuotedIdentifier(source, index);
+      const end = readQuotedIdentifier(source, index);
       tokens.push({ kind: "identifier", text: source.slice(index, end) });
       index = end;
       continue;
     }
     if (char === "$") {
-      const delimiter = source.slice(index).match(DOLLAR_QUOTE_DELIMITER)?.[0];
-      if (delimiter) {
-        const close = source.indexOf(delimiter, index + delimiter.length);
-        const end = close === -1 ? source.length : close + delimiter.length;
-        tokens.push({ kind: "opaque", text: source.slice(index, end) });
+      const quoted = readDollarQuoted(source, index);
+      if (quoted) {
+        const { tagLength, end } = quoted;
+        const text = source.slice(index, end);
+        tokens.push(tagLength
+          ? { kind: "string", text, value: text.slice(tagLength, -tagLength) }
+          : { kind: "opaque", text });
         index = end;
         continue;
       }
     }
     if (WORD_START.test(char)) {
       let end = index + 1;
-      while (end < source.length && WORD_CONTINUE.test(source[end]!)) end++;
+      while (end < source.length && isIdentifierContinuation(source[end]!)) end++;
       tokens.push({ kind: "word", text: source.slice(index, end) });
       index = end;
+      continue;
+    }
+    if (source.startsWith(":=", index)) {
+      tokens.push({ kind: "symbol", text: ":=" });
+      index += 2;
       continue;
     }
     const kind = ",;=()[]".includes(char) ? "symbol" : "opaque";
@@ -104,85 +137,6 @@ function tokenize(source: string, standardStrings: boolean): Token[] {
     index++;
   }
   return tokens;
-}
-
-function skipBlockComment(source: string, start: number): number {
-  let depth = 1;
-  let index = start + 2;
-  while (index < source.length && depth > 0) {
-    if (source.startsWith("/*", index)) {
-      depth++;
-      index += 2;
-    } else if (source.startsWith("*/", index)) {
-      depth--;
-      index += 2;
-    } else {
-      index++;
-    }
-  }
-  return index;
-}
-
-function readQuotedString(
-  source: string,
-  start: number,
-  escapes: boolean,
-): { value: string; end: number; opaque: boolean } {
-  let value = "";
-  let index = start + 1;
-  let opaque = false;
-  while (index < source.length) {
-    if (escapes && source[index] === "\\" && index + 1 < source.length) {
-      opaque = true;
-      value += source[index + 1]!;
-      index += 2;
-      continue;
-    }
-    if (source[index] === "'") {
-      if (source[index + 1] === "'") {
-        value += "'";
-        index += 2;
-        continue;
-      }
-      // PostgreSQL keeps the original escape mode across newline-separated string fragments.
-      const next = continuedQuote(source, index + 1);
-      if (next !== undefined) {
-        opaque = true;
-        index = next + 1;
-        continue;
-      }
-      return { value, end: index + 1, opaque };
-    }
-    value += source[index]!;
-    index++;
-  }
-  return { value, end: source.length, opaque: true };
-}
-
-function continuedQuote(source: string, start: number): number | undefined {
-  let newline = false;
-  for (let index = start; index < source.length; index++) {
-    const char = source[index]!;
-    if (char === "\n" || char === "\r") newline = true;
-    else if (source.startsWith("--", index)) {
-      while (index + 1 < source.length && !/[\r\n]/.test(source[index + 1]!)) index++;
-    } else if (!/[ \t\f\v]/.test(char)) {
-      return newline && char === "'" ? index : undefined;
-    }
-  }
-}
-
-function skipQuotedIdentifier(source: string, start: number): number {
-  let index = start + 1;
-  while (index < source.length) {
-    if (source[index] === '"') {
-      if (source[index + 1] === '"') index += 2;
-      else return index + 1;
-    } else {
-      index++;
-    }
-  }
-  return source.length;
 }
 
 export function word(token: Token | undefined, expected: string): boolean {

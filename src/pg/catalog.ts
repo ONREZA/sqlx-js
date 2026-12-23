@@ -51,7 +51,7 @@ function canonicalRoutineIdentitySql(procedureAlias: string, namespaceAlias: str
     COALESCE((
       SELECT pg_catalog.string_agg(
         CASE
-          WHEN argument_type.typcategory = 'A' AND argument_type.typelem <> 0
+          WHEN element_type.typarray = argument_type.oid
             THEN pg_catalog.format('%I.%I[]', element_namespace.nspname, element_type.typname)
           ELSE pg_catalog.format('%I.%I', argument_namespace.nspname, argument_type.typname)
         END,

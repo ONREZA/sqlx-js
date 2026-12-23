@@ -145,6 +145,7 @@ test("summary diagnostics expose query drill-down and aggregate phases", () => {
 
 test("error catalog diagnostics keep summary and routine details aligned", () => {
   expect(errorCatalogDiagnostics({
+    version: 3,
     errors: [],
     coverage: {
       routinesWithRaises: 1,
@@ -182,9 +183,10 @@ test("error catalog diagnostics keep summary and routine details aligned", () =>
     },
   ]);
   expect(errorCatalogDiagnostics({
+    version: 3,
     errors: [],
     coverage: { routinesWithRaises: 0, raiseExceptions: 0, extractedOccurrences: 0, skipped: 0 },
-    skips: [],
+    skips: [], rethrows: [],
   }, "introspect")).toEqual([]);
 });
 
@@ -223,6 +225,7 @@ test("expected parse-only validation remains visible without a warning", () => {
 
 test("partial coverage groups details in the CLI and puts unknown forms first", () => {
   const diagnostics = errorCatalogDiagnostics({
+    version: 3,
     errors: [],
     coverage: { routinesWithRaises: 1, raiseExceptions: 3, extractedOccurrences: 0, skipped: 3 },
     rethrows: [{ routine: "app.f()", statement: 2 }],
@@ -241,6 +244,7 @@ test("partial coverage groups details in the CLI and puts unknown forms first", 
 
 test("a rethrow alone never creates a partial coverage warning", () => {
   expect(errorCatalogDiagnostics({
+    version: 3,
     errors: [], skips: [], rethrows: [{ routine: "app.f()", statement: 1 }],
     coverage: { routinesWithRaises: 0, raiseExceptions: 0, extractedOccurrences: 0, skipped: 0 },
   }, "cache")).toEqual([]);

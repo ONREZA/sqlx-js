@@ -53,7 +53,7 @@ export function rewriteNamedParameters(query: string): RewrittenSql {
       continue;
     }
     if (ch === "'") {
-      i = readSingleQuoted(query, i, isEscapeStringPrefix(query, i));
+      i = readSingleQuoted(query, i, isEscapeStringPrefix(query, i)).end;
       append(query.slice(start, i), start);
       continue;
     }
@@ -68,9 +68,9 @@ export function rewriteNamedParameters(query: string): RewrittenSql {
         i++;
         continue;
       }
-      const quotedEnd = readDollarQuoted(query, i);
-      if (quotedEnd !== null) {
-        i = quotedEnd;
+      const quoted = readDollarQuoted(query, i);
+      if (quoted) {
+        i = quoted.end;
         append(query.slice(start, i), start);
         continue;
       }

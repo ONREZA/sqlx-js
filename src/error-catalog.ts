@@ -45,10 +45,14 @@ export type ErrorCatalogReport = {
   rethrows?: RaiseLocation[];
 };
 
-export type ErrorCatalog = ErrorCatalogReport & {
+export type ErrorCatalog = {
+  coverage: ErrorCatalogCoverage;
   errors: ErrorCatalogEntry[];
   skips: ErrorCatalogSkip[];
-};
+} & (
+  | { version: 2; rethrows?: never }
+  | { version: 3; rethrows: RaiseLocation[] }
+);
 
 export function errorCatalogReport(catalog: ErrorCatalog): ErrorCatalogReport {
   return { coverage: catalog.coverage, rethrows: catalog.rethrows };
@@ -117,11 +121,8 @@ export function readErrorCatalogCache(cacheDir: string): ErrorCatalog {
   if (version !== 2 && version !== 3) {
     throw new Error(`sqlx-js: error catalog cache is stale: ${path}. Run \`sqlx-js prepare\`.`);
   }
-  if (!isErrorCatalog(raw) || (version === 3) !== (raw.rethrows !== undefined)) {
-    throw new Error(`sqlx-js: error catalog cache is malformed: ${path}`);
-  }
   assertCatalog(raw, `sqlx-js: error catalog cache is malformed: ${path}`);
-  return { errors: raw.errors, ...errorCatalogReport(raw), skips: raw.skips };
+  return raw;
 }
 
 export function writeErrorCatalogCache(cacheDir: string, catalog: ErrorCatalog): void {
@@ -129,8 +130,7 @@ export function writeErrorCatalogCache(cacheDir: string, catalog: ErrorCatalog):
   const stable = stableCatalog(catalog);
   assertCatalog(stable, "sqlx-js: cannot write error catalog cache");
   mkdirSync(dirname(path), { recursive: true });
-  const version = stable.rethrows ? 3 : 2;
-  writeAtomic(path, JSON.stringify({ version, ...stable }, null, 2) + "\n");
+  writeAtomic(path, JSON.stringify(stable, null, 2) + "\n");
 }
 
 export function removeErrorCatalogCache(cacheDir: string): void {
@@ -192,6 +192,7 @@ export function extractErrorCatalog(routines: readonly RoutineErrorSource[]): Er
     return { code, message, routines: [...origins] };
   });
   return stableCatalog({
+    version: 3,
     errors,
     coverage: {
       routinesWithRaises,
@@ -212,7 +213,7 @@ export function renderErrorCatalog(catalog: ErrorCatalog): string {
     "",
     "export const DbErrors = {",
   ];
-  for (const error of stableCatalog(catalog).errors) {
+  for (const error of catalog.errors.toSorted((a, b) => compareText(a.message, b.message))) {
     lines.push(
       `  ${error.message}: { code: ${JSON.stringify(error.code)}, message: ${JSON.stringify(error.message)} },`,
     );
@@ -223,7 +224,7 @@ export function renderErrorCatalog(catalog: ErrorCatalog): string {
   lines.push("");
   lines.push("export type DbError = (typeof DbErrors)[DbErrorName];");
   lines.push("");
-  if (catalog.rethrows) {
+  if (catalog.version === 3) {
     const states = new Map<string, string>();
     for (const skip of catalog.skips) {
       if (!skip.subtype) continue;
@@ -250,7 +251,7 @@ export function errorCatalogCoverageMessage(catalog: ErrorCatalog): string | und
   const groups = ["unsupported-form", "named-condition", "code-only", "dynamic-sqlstate", "dynamic-message", "non-symbolic-message"]
     .filter((key) => counts.has(key))
     .map((key) => `${key}: ${counts.get(key)}`);
-  const suffix = catalog.rethrows === undefined
+  const suffix = catalog.version === 2
     ? "; run `sqlx-js prepare` to refresh legacy RAISE details"
     : catalog.rethrows.length ? `; rethrows: ${catalog.rethrows.length}` : "";
   return `errorCatalog skipped ${skipped} of ${raiseExceptions} exception-level RAISE statement${raiseExceptions === 1 ? "" : "s"}`
@@ -273,6 +274,10 @@ export function errorCatalogSkipMessage(skip: ErrorCatalogSkip): string {
 export function writeErrorCatalogModule(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeAtomic(path, content);
+}
+
+function validSqlState(code: string): boolean {
+  return SQLSTATE.test(code) && code !== "00000";
 }
 
 function namedCondition(condition: string): SkipDetails {
@@ -299,72 +304,47 @@ function extractIdentity(tokens: readonly Token[]):
     return { reason: "unsupported-form" };
   }
   const usingIndex = findTopLevelWord(tokens, "USING", cursor);
-  const options = splitTopLevel(usingIndex === -1 ? [] : tokens.slice(usingIndex + 1), ",");
-  if (optionCount(options, "ERRCODE") > 1 || optionCount(options, "MESSAGE") > 1) {
-    return { reason: "unsupported-form" };
-  }
-  const hasOptionCode = optionPresent(options, "ERRCODE");
-  const hasOptionMessage = optionPresent(options, "MESSAGE");
-  const optionCode = optionLiteral(options, "ERRCODE");
-  const optionMessage = optionLiteral(options, "MESSAGE");
-  let code = optionCode;
-  let message = optionMessage;
-
-  if ((first.kind === "string" && hasOptionMessage) || (word(first, "SQLSTATE") && hasOptionCode)) {
-    return { reason: "unsupported-form" };
-  }
-
-  if (word(first, "SQLSTATE")) {
-    const state = tokens[cursor + 1];
-    if (!code && state?.kind === "string" && (usingIndex === cursor + 2 || usingIndex === -1)) {
-      code = state.value;
+  const options = new Map<string, Token[]>();
+  if (usingIndex !== -1) {
+    for (const segment of splitTopLevel(tokens.slice(usingIndex + 1), ",")) {
+      const [name, assignment] = segment;
+      if (name?.kind !== "word" || assignment?.kind !== "symbol"
+        || (assignment.text !== "=" && assignment.text !== ":=") || segment.length < 3) {
+        return { reason: "unsupported-form" };
+      }
+      const key = name.text.toUpperCase();
+      if (options.has(key)) return { reason: "unsupported-form" };
+      options.set(key, segment.slice(2));
     }
-  } else if (first.kind === "string") {
-    const staticFormat = usingIndex === cursor + 1
-      || (usingIndex === -1 && tokens.length === cursor + 1);
-    if (!message && staticFormat) message = first.value;
-  } else if (word(first, "USING")) {
-    if (!hasOptionCode) code ??= "P0001";
   }
 
-  if (
-    !code
-    && !hasOptionCode
-    && (first.kind === "string" || word(first, "USING"))
-  ) code = "P0001";
-  if (!code) return { reason: hasOptionCode || word(first, "SQLSTATE") ? "dynamic-sqlstate" : "unsupported-form" };
-  const onlyErrcode = word(first, "USING") && options.length === 1 && optionCode !== undefined;
-  const onlySqlState = word(first, "SQLSTATE") && tokens.length === cursor + 2;
-  if (onlyErrcode || onlySqlState) {
+  const statePrefix = word(first, "SQLSTATE");
+  if ((first.kind === "string" && options.has("MESSAGE")) || (statePrefix && options.has("ERRCODE"))) {
+    return { reason: "unsupported-form" };
+  }
+
+  const head = tokens.slice(cursor, usingIndex === -1 ? tokens.length : usingIndex);
+  const state = statePrefix ? head.slice(1) : options.get("ERRCODE");
+  const code = state ? plainLiteral(state) : "P0001";
+  if (!code) return { reason: "dynamic-sqlstate" };
+  const onlyErrcode = word(first, "USING") && options.size === 1 && state !== undefined;
+  if (onlyErrcode || (statePrefix && options.size === 0)) {
     if (onlyErrcode && !SQLSTATE.test(code)) return namedCondition(code);
-    if (SQLSTATE.test(code) && code !== "00000") {
-      return { reason: "unsupported-form", subtype: "code-only", sqlState: code };
-    }
+    if (!validSqlState(code)) return { reason: "unsupported-form" };
+    return { reason: "unsupported-form", subtype: "code-only", sqlState: code };
   }
-  if (!message) return { reason: hasOptionMessage || first.kind === "string" ? "dynamic-message" : "unsupported-form" };
-  if (!SQLSTATE.test(code) || code === "00000") return { reason: "unsupported-form" };
+
+  const messageTokens = first.kind === "string" ? head : options.get("MESSAGE");
+  if (!messageTokens) return { reason: "unsupported-form" };
+  const message = plainLiteral(messageTokens);
+  if (message === undefined) return { reason: "dynamic-message" };
+  if (!validSqlState(code)) return { reason: "unsupported-form" };
   if (!ERROR_MESSAGE.test(message)) return { reason: "non-symbolic-message" };
   return { identity: { code, message } };
 }
 
-function optionCount(options: readonly Token[][], name: string): number {
-  return options.filter((segment) => word(segment[0], name)).length;
-}
-
-function optionLiteral(options: readonly Token[][], name: string): string | undefined {
-  const matches = options.filter((segment) => word(segment[0], name));
-  if (matches.length !== 1) return undefined;
-  const segment = matches[0]!;
-  return segment[1]?.kind === "symbol"
-    && segment[1].text === "="
-    && segment[2]?.kind === "string"
-    && segment.length === 3
-    ? segment[2].value
-    : undefined;
-}
-
-function optionPresent(options: readonly Token[][], name: string): boolean {
-  return options.some((segment) => word(segment[0], name));
+function plainLiteral(tokens: readonly Token[]): string | undefined {
+  return tokens.length === 1 && tokens[0]?.kind === "string" ? tokens[0].value : undefined;
 }
 
 function findTopLevelWord(tokens: readonly Token[], expected: string, start: number): number {
@@ -406,18 +386,20 @@ function compareLocation(a: RaiseLocation, b: RaiseLocation): number {
 
 function stableCatalog(catalog: ErrorCatalog): ErrorCatalog {
   return {
+    ...(catalog.version === 3
+      ? { version: 3 as const, rethrows: catalog.rethrows.toSorted(compareLocation) }
+      : { version: 2 as const }),
     errors: catalog.errors
       .map((entry) => ({ ...entry, routines: [...new Set(entry.routines)].sort(compareText) }))
       .sort((a, b) => compareText(a.message, b.message)),
     coverage: { ...catalog.coverage },
-    ...(catalog.rethrows && { rethrows: [...catalog.rethrows].sort(compareLocation) }),
     skips: catalog.skips
       .map((skip) => ({ ...skip }))
       .sort((a, b) => compareLocation(a, b) || compareText(a.reason, b.reason)),
   };
 }
 
-function assertCatalog(catalog: ErrorCatalog, prefix: string): void {
+function assertCatalog(catalog: unknown, prefix: string): asserts catalog is ErrorCatalog {
   if (
     !isErrorCatalog(catalog)
     || catalog.coverage.extractedOccurrences + catalog.coverage.skipped !== catalog.coverage.raiseExceptions
@@ -426,13 +408,21 @@ function assertCatalog(catalog: ErrorCatalog, prefix: string): void {
     || catalog.errors.length > catalog.coverage.extractedOccurrences
     || (catalog.coverage.extractedOccurrences > 0 && catalog.errors.length === 0)
     || catalog.skips.length !== catalog.coverage.skipped
-    || (catalog.rethrows === undefined && catalog.skips.some((skip) => skip.subtype))
+    || (catalog.version === 2 && catalog.skips.some((skip) => skip.subtype))
   ) {
     throw new Error(prefix);
   }
+  if (catalog.version === 3) {
+    const locations = new Set<string>();
+    for (const { routine, statement } of [...catalog.skips, ...catalog.rethrows]) {
+      const key = `${statement}:${routine}`;
+      if (locations.has(key)) throw new Error(`${prefix}: duplicate RAISE #${statement} in ${routine}`);
+      locations.add(key);
+    }
+  }
   const messages = new Map<string, string>();
   for (const error of catalog.errors) {
-    if (!SQLSTATE.test(error.code) || error.code === "00000" || !ERROR_MESSAGE.test(error.message)) {
+    if (!validSqlState(error.code) || !ERROR_MESSAGE.test(error.message)) {
       throw new Error(prefix);
     }
     const existing = messages.get(error.message);
@@ -454,10 +444,12 @@ function assertCatalog(catalog: ErrorCatalog, prefix: string): void {
 
 function isErrorCatalog(value: unknown): value is ErrorCatalog {
   if (!value || typeof value !== "object") return false;
-  const catalog = value as { errors?: unknown; coverage?: unknown; skips?: unknown; rethrows?: unknown };
+  const catalog = value as Record<string, unknown>;
   if (!Array.isArray(catalog.errors) || !catalog.errors.every(isErrorCatalogEntry)) return false;
   if (!Array.isArray(catalog.skips) || !catalog.skips.every(isErrorCatalogSkip)) return false;
-  if (catalog.rethrows !== undefined && (!Array.isArray(catalog.rethrows) || !catalog.rethrows.every(isRaiseLocation))) return false;
+  if (catalog.version === 3) {
+    if (!Array.isArray(catalog.rethrows) || !catalog.rethrows.every(isRaiseLocation)) return false;
+  } else if (catalog.version !== 2 || catalog.rethrows !== undefined) return false;
   if (!catalog.coverage || typeof catalog.coverage !== "object") return false;
   const coverage = catalog.coverage as Record<string, unknown>;
   return ["routinesWithRaises", "raiseExceptions", "extractedOccurrences", "skipped"]
@@ -481,7 +473,7 @@ function isErrorCatalogSkip(value: unknown): value is ErrorCatalogSkip {
       && ["dynamic-sqlstate", "dynamic-message", "non-symbolic-message", "unsupported-form"].includes(skip.reason as string);
   }
   if (skip.reason !== "unsupported-form" || typeof skip.sqlState !== "string"
-    || !SQLSTATE.test(skip.sqlState) || skip.sqlState === "00000") return false;
+    || !validSqlState(skip.sqlState)) return false;
   if (skip.subtype === "code-only") return skip.condition === undefined;
   return skip.subtype === "named-condition" && typeof skip.condition === "string"
     && skip.condition === skip.condition.toLowerCase() && conditionSqlState(skip.condition) === skip.sqlState;

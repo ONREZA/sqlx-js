@@ -349,7 +349,7 @@ export default defineConfig({
 });
 ```
 
-Live prepare reads installed, non-extension-owned PL/pgSQL routines from `pg_proc` in the listed schemas without executing them. `DbErrors` contains statically known SQLSTATE and message pairs. Each message must match `[A-Z][A-Z0-9_]*`.
+Live prepare reads installed, non-extension-owned PL/pgSQL routines from `pg_proc` in the listed schemas without executing them. `DbErrors` contains statically known SQLSTATE and message pairs. Each message must match `[A-Z][A-Z0-9_]*`. The extractor accepts both `=` and `:=` for `USING` options and recognizes dollar-quoted literals. Escaped or continued strings that require decoding stay outside exact extraction.
 
 ```sql
 RAISE EXCEPTION USING
@@ -403,7 +403,7 @@ try {
 
 The same symbolic message must always map to one SQLSTATE; live prepare reports every conflicting message in one pass, including every SQLSTATE and originating routine signature, then preserves the previous artifact snapshot. JSON diagnostics use the stable `error-catalog-conflict` code. Repeated identical pairs are deduplicated while the cache retains their originating routine signatures.
 
-The catalog describes explicit declarations. It cannot prove branch reachability, successful execution, or which errors can escape a routine. The static condition lookup uses PostgreSQL 16–19 error names and resolves duplicate names in PostgreSQL declaration order. It does not validate availability on a specific server.
+The extractor uses lexical statement boundaries. Prefer a quoted identifier or a different name for a variable called `raise` in complex expressions. The catalog describes explicit declarations. It cannot prove branch reachability, successful execution, or which errors can escape a routine. The static condition lookup uses PostgreSQL 16–19 error names and resolves duplicate names in PostgreSQL declaration order. It does not validate availability on a specific server.
 
 ### Error coverage and diagnostics
 
@@ -420,7 +420,7 @@ Compact output counts partial coverage as one warning and groups the skipped occ
 | `error-catalog-dynamic-message` | absent | Dynamic or formatted message |
 | `error-catalog-non-symbolic-message` | absent | Literal message outside the symbolic format |
 
-Each skip includes `functionSignature` and `statement`. Filter for `error-catalog-unsupported-form` without a `subtype` to investigate unresolved forms. Version 2 error caches preserve their original ordinals, generic diagnostics and generated module. Run a full live `sqlx-js prepare` once and commit the updated module and version 3 error cache to get `DbSqlStates`, subtypes and rethrow locations. `--verify` reports the old artifacts as stale until refreshed.
+Each skip includes `functionSignature` and `statement`. Filter for `error-catalog-unsupported-form` without a `subtype` to investigate unresolved forms. With a compatible project manifest, version 2 error caches preserve their original ordinals, generic diagnostics and generated module. A full live `sqlx-js prepare` writes version 3 with `DbSqlStates`, subtypes and rethrow locations. Projects upgrading from 0.41.x must [regenerate all artifacts](./upgrades/0.42.0.md) before using cached modes.
 
 The snapshot lives at `.sqlx-js/errors/errors.json`. `prepare --offline` regenerates the configured module, `prepare --check` verifies it, and `prepare --verify` compares it with the live database without changing the worktree. The error module must not collide with declarations, function or enum catalogs, or embedded SQL output. Moving or disabling it leaves the previous TypeScript module for explicit application-owned cleanup; the next live prepare removes the disabled cache and prints a reminder.
 
