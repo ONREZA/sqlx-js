@@ -555,6 +555,15 @@ try {
   )) {
     throw new Error("packed prepare accepted invalid TypeScript 7.1 source");
   }
+
+  writeFileSync(join(scannerRoot, "sqlx-js.config.mjs"), 'throw new Error("x".repeat(400000) + "END_OF_REPORT");');
+  const failure = spawnSync("node", [cliPath, "prepare", "--check", "--json", "--root", scannerRoot], {
+    cwd: temp,
+    encoding: "utf8",
+  });
+  if (failure.status !== 1 || !JSON.parse(failure.stdout).diagnostics[0].message.includes("END_OF_REPORT")) {
+    throw new Error("packed prepare truncated a large fatal diagnostic");
+  }
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

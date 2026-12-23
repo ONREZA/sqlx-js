@@ -606,17 +606,9 @@ if (cmd === "init") {
   const prepareIncludes = args("--include");
   const prepareQueries = args("--query");
   const prepareFocused = prepareIncludes.length > 0 || prepareQueries.length > 0;
-  const failPrepare = (
-    message: string,
-    phase: PrepareDiagnosticPhase,
-    exitCode = 2,
-    location: { file?: string; line?: number; column?: number } = {},
-    target?: DatabaseTargetSummary,
-    targetText?: string,
-    diagnostics?: PrepareDiagnostic[],
-  ): never => {
-    printPrepareFailure(message, phase, location, target, targetText, diagnostics);
-    process.exit(exitCode);
+  const failPrepare = (message: string, phase: PrepareDiagnosticPhase): never => {
+    printPrepareFailure(message, phase);
+    process.exit(2);
   };
   if ([prepareCheck, prepareOffline, prepareVerify, prepareWatch].filter(Boolean).length > 1) {
     failPrepare("--check, --offline, --verify, and --watch are mutually exclusive", "config");
@@ -686,10 +678,10 @@ if (cmd === "init") {
       const targetText = target === undefined
         ? undefined
         : (await import("../src/pg/target-summary")).formatDatabaseTarget(target);
-      failPrepare(
+      process.exitCode = 1;
+      printPrepareFailure(
         message,
         phase,
-        1,
         e instanceof PrepareFatalError
           ? { file: e.file, line: e.line, column: e.column }
           : {},
