@@ -114,10 +114,12 @@ export async function prepareWatchedOnce(
   changedFiles: readonly string[] = [],
 ): Promise<PrepareResult> {
   const active = { ...DEFAULT_DEPS, ...deps };
+  const previousSites = state.session ? state.sitesByFile : undefined;
+  // A full pass must publish successfully before its graph and on-disk catalogs can be reused.
+  state.sitesByFile = undefined;
   const currentConfig = await active.loadConfig(opts.root);
   const configChanged = state.session !== null && configHash(state.session.userCfg) !== configHash(currentConfig);
-  const resetSession = configChanged;
-  if (resetSession) {
+  if (configChanged) {
     await closeSession(state.session);
     state.session = null;
   }
@@ -131,24 +133,20 @@ export async function prepareWatchedOnce(
     return state.clientBindingFiles?.has(projectFile)
       || isClientBindingGraphFile(opts.root, file);
   });
-  const full = resetSession
-    || !state.sitesByFile
+  const full = configChanged
+    || !previousSites
     || changedFiles.some(isProjectGraphFile)
     || clientBindingChanged;
   let nextSites: Map<string, QueryCallSite[]>;
-  let changedFps = new Set<string>();
+  const dirtyFps = state.dirtyFps ?? new Set<string>();
   const dependencies = new Set<string>();
   const clientScan: LocalClientScan = { exports: new Map(), dependencies };
   if (full) {
-    // A failed full scan must retry the project graph on the next change.
-    state.sitesByFile = undefined;
     const sites = await active.scanProject(opts.root, currentConfig.scan, currentConfig.profiles ?? {}, clientScan);
     nextSites = groupSites(sites);
-    changedFps = new Set(sites.flatMap(siteFingerprints));
+    state.dirtyFiles = undefined;
   } else {
-    const previousSites = state.sitesByFile!;
-    const dirtyFiles = state.dirtyFiles ?? new Set<string>();
-    const requested = new Set([...changedFiles, ...dirtyFiles].map((file) => projectPath(opts.root, file)));
+    const requested = new Set([...changedFiles, ...(state.dirtyFiles ?? [])].map((file) => projectPath(opts.root, file)));
     const affectedSources = new Set<string>();
     for (const changed of requested) {
       if (/\.(ts|tsx|mts|cts)$/.test(changed)) affectedSources.add(changed);
@@ -166,69 +164,53 @@ export async function prepareWatchedOnce(
     for (const source of nextSites.keys()) {
       if (!allowed.has(source)) affectedSources.add(source);
     }
-    try {
-      for (const source of affectedSources) {
-        const previous = nextSites.get(source) ?? [];
-        for (const site of previous) {
-          for (const fp of siteFingerprints(site)) changedFps.add(fp);
-        }
-        const file = allowed.get(source);
-        if (!file || !existsSync(file.path)) {
-          nextSites.delete(source);
-          continue;
-        }
-        const scanned = await active.scanFile(
-          file,
-          opts.root,
-          currentConfig.scan?.modules,
-          Object.keys(currentConfig.profiles ?? {}),
-          Object.values(currentConfig.profiles ?? {})
-            .filter((profile) => profile.transactionSettings !== undefined)
-            .map((profile) => profile.name),
-          clientScan,
-        );
-        if (scanned.length > 0) nextSites.set(source, scanned);
-        else nextSites.delete(source);
-        for (const site of scanned) {
-          for (const fp of siteFingerprints(site)) changedFps.add(fp);
-        }
+    state.sitesByFile = previousSites;
+    state.dirtyFiles = affectedSources;
+    state.dirtyFps = dirtyFps;
+    for (const source of affectedSources) {
+      const previous = nextSites.get(source) ?? [];
+      for (const site of previous) {
+        for (const fp of siteFingerprints(site)) dirtyFps.add(fp);
       }
-      for (const source of affectedSources) dirtyFiles.delete(source);
-    } catch (error) {
-      for (const source of affectedSources) dirtyFiles.add(source);
-      state.dirtyFiles = dirtyFiles;
-      throw error;
+      const file = allowed.get(source);
+      if (!file || !existsSync(file.path)) {
+        nextSites.delete(source);
+        continue;
+      }
+      const scanned = await active.scanFile(
+        file,
+        opts.root,
+        currentConfig.scan?.modules,
+        Object.keys(currentConfig.profiles ?? {}),
+        Object.values(currentConfig.profiles ?? {})
+          .filter((profile) => profile.transactionSettings !== undefined)
+          .map((profile) => profile.name),
+        clientScan,
+      );
+      if (scanned.length > 0) nextSites.set(source, scanned);
+      else nextSites.delete(source);
+      for (const site of scanned) {
+        for (const fp of siteFingerprints(site)) dirtyFps.add(fp);
+      }
     }
-    state.dirtyFiles = dirtyFiles;
+    state.dirtyFiles = undefined;
+    state.sitesByFile = nextSites;
   }
 
   const clientBindingFiles = (full ? undefined : state.clientBindingFiles) ?? new Set<string>();
   for (const file of dependencies) clientBindingFiles.add(projectPath(opts.root, file));
   state.clientBindingFiles = clientBindingFiles;
   const sites = [...nextSites.values()].flat();
-  const dirtyFps = state.dirtyFps ?? new Set<string>();
-  const reuseCacheFps = new Set(
-    sites
-      .flatMap(siteFingerprints)
-      .filter((fp) => !changedFps.has(fp) && !dirtyFps.has(fp)),
-  );
-  state.sitesByFile = nextSites;
-  let result: PrepareResult;
-  try {
-    result = await active.prepareOnce(opts, state.session, log, err, 1, {
-      sites,
-      reuseCacheFps,
-      reuseEnumCatalog: !full,
-      reuseErrorCatalog: !full,
-    });
-  } catch (error) {
-    state.dirtyFps = new Set([...dirtyFps, ...changedFps]);
-    throw error;
-  }
+  const reuseCacheFps = new Set(full ? [] : sites.flatMap(siteFingerprints).filter((fp) => !dirtyFps.has(fp)));
+  const result = await active.prepareOnce(opts, state.session, log, err, 1, {
+    sites,
+    reuseCacheFps,
+    reuseEnumCatalog: !full,
+    reuseErrorCatalog: !full,
+  });
   if (result.failures === 0) {
-    state.dirtyFps = new Set();
-  } else {
-    state.dirtyFps = new Set([...dirtyFps, ...changedFps]);
+    state.sitesByFile = nextSites;
+    state.dirtyFps = undefined;
   }
   return result;
 }
