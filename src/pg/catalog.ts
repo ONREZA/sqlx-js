@@ -9,6 +9,7 @@ export type PgEnumCatalogRow = {
 export type PgRoutineErrorSourceRow = {
   signature: string;
   source: string;
+  standardStrings?: boolean;
 };
 
 export type PgFunctionCatalogRow = {
@@ -50,7 +51,7 @@ function canonicalRoutineIdentitySql(procedureAlias: string, namespaceAlias: str
     COALESCE((
       SELECT pg_catalog.string_agg(
         CASE
-          WHEN argument_type.typcategory = 'A' AND argument_type.typelem <> 0
+          WHEN element_type.typarray = argument_type.oid
             THEN pg_catalog.format('%I.%I[]', element_namespace.nspname, element_type.typname)
           ELSE pg_catalog.format('%I.%I', argument_namespace.nspname, argument_type.typname)
         END,
@@ -100,7 +101,12 @@ export async function loadRoutineErrorSources(
   const result = await client.simpleQueryAll(`
     SELECT
       ${canonicalRoutineIdentitySql("p", "n")} AS signature,
-      p.prosrc
+      p.prosrc,
+      COALESCE(
+        (SELECT option_value::boolean FROM pg_catalog.pg_options_to_table(p.proconfig)
+          WHERE option_name = 'standard_conforming_strings'),
+        pg_catalog.current_setting('standard_conforming_strings')::boolean
+      )
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     JOIN pg_catalog.pg_language l ON l.oid = p.prolang
@@ -117,6 +123,7 @@ export async function loadRoutineErrorSources(
   return result.rows.map((row) => ({
     signature: decodeText(row[0]!)!,
     source: decodeText(row[1]!) ?? "",
+    standardStrings: decodeText(row[2]!) !== "f",
   }));
 }
 

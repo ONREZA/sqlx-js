@@ -75,6 +75,8 @@ test("prepare artifact publication replaces a legacy cache as one snapshot", () 
       enumCatalogEnabled: true,
       enumModule: { path: enumPath, content: "export const Role = { Admin: \"admin\" } as const;\n" },
       errorCatalog: {
+        version: 3,
+        rethrows: [],
         errors: [{ code: "22023", message: "PAYMENT_INVALID", routines: ["public.charge()"] }],
         coverage: { routinesWithRaises: 1, raiseExceptions: 1, extractedOccurrences: 1, skipped: 0 },
         skips: [],

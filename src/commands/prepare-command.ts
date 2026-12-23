@@ -16,6 +16,7 @@ import { embeddedSqlOutputPath, renderEmbeddedSqlModuleFromSites } from "../embe
 import {
   errorCatalogCacheExists,
   errorCatalogOutputPath,
+  errorCatalogReport,
   readErrorCatalogCache,
   renderErrorCatalog,
   type ErrorCatalog,
@@ -41,6 +42,7 @@ import { scanProject, type QueryCallSite } from "../scan/scanner";
 import {
   addFunctionContractDiagnostics,
   errorCatalogDiagnostics,
+  reportRethrows,
   executionIntentDiagnostics,
   fatal,
   formatPrepareDiagnostic,
@@ -89,7 +91,7 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
       }, null, 2));
     } else if (!opts.verbose) {
       console.log(formatDatabaseTarget(verification.result.target));
-      reportPrepareDiagnostics(verification.result.diagnostics, opts.warnings);
+      reportPrepareDiagnostics(verification.result.diagnostics, opts.warnings, verification.result.errorCatalog);
       if (verification.changed.length > 0) {
         console.error("sqlx-js prepare --verify: generated artifacts are stale:");
         for (const file of verification.changed) console.error(`  ${file}`);
@@ -422,10 +424,11 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
             functions: functions.length,
             enums: enumCount,
             databaseErrors: databaseErrorCount,
+            ...(errorCatalog && { errorCatalog: errorCatalogReport(errorCatalog) }),
             diagnostics,
           }, null, 2));
         } else if (!opts.verbose) {
-          reportPrepareDiagnostics(diagnostics, opts.warnings);
+          reportPrepareDiagnostics(diagnostics, opts.warnings, errorCatalog);
           console.error(
             `${mode} failed — ${formatQueryTotals(sites.length, entries.length)}; `
             + withOutputHints(formatPrepareDiagnosticCounts(diagnostics), diagnostics, opts.warnings),
@@ -441,6 +444,7 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
               : "";
             console.error(`${diagnostic.phase} failed: ${location}${diagnostic.message}`);
           }
+          reportRethrows(errorCatalog, console.error);
         }
         process.exitCode = 1;
         return;
@@ -484,10 +488,11 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
         functions: functions.length,
         enums: enumCount,
         databaseErrors: databaseErrorCount,
+        ...(errorCatalog && { errorCatalog: errorCatalogReport(errorCatalog) }),
         diagnostics,
       }, null, 2));
     } else if (!opts.verbose) {
-      reportPrepareDiagnostics(diagnostics, opts.warnings);
+      reportPrepareDiagnostics(diagnostics, opts.warnings, errorCatalog);
       const suffix = opts.offline ? "generated files regenerated" : "generated artifacts are current";
       console.log(
         `ok — ${formatPrepareTotals({
@@ -503,6 +508,7 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
       for (const diagnostic of diagnostics) {
         console.error(formatPrepareDiagnostic(diagnostic));
       }
+      reportRethrows(errorCatalog, console.error);
       const suffix = opts.offline ? ", generated files regenerated" : ", generated artifacts are current";
       console.log(
         `ok — ${entries.length} unique queries, ${functions.length} function(s), ${enumCount} enum(s), `
@@ -578,7 +584,7 @@ export async function runPrepare(opts: PrepareOptions): Promise<void> {
       }, null, 2));
     } else if (!opts.verbose) {
       console.log(formatDatabaseTarget(r.target));
-      reportPrepareDiagnostics(r.diagnostics, opts.warnings);
+      reportPrepareDiagnostics(r.diagnostics, opts.warnings, r.errorCatalog);
     }
     if (r.failures > 0) {
       if (!opts.json && !opts.verbose) {

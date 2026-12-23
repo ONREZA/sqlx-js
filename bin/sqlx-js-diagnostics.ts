@@ -116,7 +116,7 @@ if (format !== "github" && format !== "unix") {
 }
 
 let input = "";
-for await (const chunk of process.stdin) input += chunk;
+for await (const chunk of process.stdin.setEncoding("utf8")) input += chunk;
 
 let payload: DiagnosticPayload;
 try {
@@ -129,4 +129,4 @@ try {
 for (const diagnostic of payload.diagnostics) {
   console.log(format === "github" ? renderGithub(diagnostic) : renderUnix(diagnostic));
 }
-process.exit(payload.ok ? 0 : 1);
+process.exitCode = payload.ok ? 0 : 1;

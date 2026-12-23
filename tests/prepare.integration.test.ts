@@ -1004,6 +1004,35 @@ ORDER BY input.ordinality
     }
   });
 
+  test("prepare and both drivers agree on parameters after continued escape strings and CR comments", async () => {
+    const prefix = "SELECT E'prefix' -- continued\r" + String.raw`'\'; $inside -- text' AS label, `;
+    const integer = prefix + "$outside::int4 AS value";
+    const text = prefix + "$outside::text AS value";
+    const commented = "SELECT 1 AS one -- ignored $inside\r, $outside::text AS value";
+    writeFile("a.ts", 'import { sql } from "@onreza/sqlx-js";\n'
+      + [integer, text, commented].map((query) => `await sql(${JSON.stringify(query)}, { outside: ${query === integer ? 7 : '"7"'} });`).join("\n"));
+    const prepared = prepare();
+    expect(prepared.code, prepared.stderr).toBe(0);
+    const descriptors = JSON.parse(readFileSync(join(tmp, ".sqlx-js/runtime-descriptors.json"), "utf8"));
+    for (const [query, oid] of [[integer, 23], [text, 25], [commented, 25]] as const) {
+      expect(descriptors.queries[fingerprint(query)].params).toEqual([oid]);
+      const entry = JSON.parse(readFileSync(join(tmp, ".sqlx-js", fingerprint(query) + ".json"), "utf8"));
+      expect(entry.paramNames).toEqual(["outside"]);
+    }
+    for (const driver of ["wire", "bun"] as const) {
+      const runtime = createRuntimeSqlClient(dbUrl, { driver, queryDescriptors: descriptors });
+      try {
+        const label = "prefix'; $inside -- text";
+        expect(await runtime.unsafe(integer, { outside: 7 })).toEqual([{ label, value: 7 }]);
+        expect(await runtime.unsafe(text, { outside: "7" })).toEqual([{ label, value: "7" }]);
+        expect(await runtime.unsafe(commented, { outside: "7" })).toEqual([{ one: 1, value: "7" }]);
+      } finally {
+        await runtime.close();
+      }
+    }
+    expect(prepare(["--check"]).code).toBe(0);
+  });
+
   test("prepare describes named parameters and emits an object contract", () => {
     writeFile("a.ts",
       "import { sql } from \"@onreza/sqlx-js\";\n" +
@@ -1730,7 +1759,8 @@ export default {
       expect(isPgError(raised, generated.DbErrors.PAYMENT_INVALID)).toBe(true);
       const errorCatalog = JSON.parse(readFileSync(cachePath, "utf8"));
       expect(errorCatalog).toEqual({
-        version: 2,
+        version: 3,
+        rethrows: [],
         errors: [{
           code: "22023",
           message: "PAYMENT_INVALID",

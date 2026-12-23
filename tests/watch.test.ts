@@ -14,7 +14,7 @@ import {
 import { PrepareFatalError, type PrepareIncrementalInput, type PrepareResult, type PrepareSession } from "../src/commands/prepare";
 import { profileFingerprint } from "../src/cache";
 import { formatDatabaseTarget } from "../src/pg/target-summary";
-import { scanFile, type ScanSourceFile } from "../src/scan/scanner";
+import { scanFile, type QueryCallSite, type ScanSourceFile } from "../src/scan/scanner";
 
 const target = {
   database: "watch",
@@ -25,6 +25,10 @@ const target = {
   catalogFunctions: 0,
   catalogEnums: 0,
 };
+
+function inlineSite(file: string, query: string, paramCount = 0): QueryCallSite {
+  return { file, line: 1, column: 1, query, paramCount, kind: "inline", origin: "execution" };
+}
 
 function result(entries = 1): PrepareResult {
   return {
@@ -114,7 +118,7 @@ test("prepareWatchedOnce resets the session when config changes", async () => {
       return session("new", closed);
     },
     prepareOnce: async (_opts: WatchOptions, current: PrepareSession) => {
-      expect(current).toBe(state.session);
+      expect(state.session).toBe(current);
       return result();
     },
   };
@@ -129,26 +133,14 @@ test("watch reuses unchanged fingerprints and scans only the changed source", as
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-"));
   const closed: string[] = [];
   const state: WatchState = { session: null };
-  const oldA = {
-    file: "a.ts",
-    line: 1,
-    column: 1,
-    query: "SELECT ARRAY[COALESCE($1::text, 'x')] AS values",
-    paramCount: 1,
-    kind: "inline" as const,
-  };
+  const oldA = inlineSite("a.ts", "SELECT ARRAY[COALESCE($1::text, 'x')] AS values", 1);
   const newA = {
     ...oldA,
     nullableParams: [1],
     resultAssertions: { values: { elements: "non-null" as const } },
   };
   const stableB = {
-    file: "b.ts",
-    line: 1,
-    column: 1,
-    query: "SELECT 3",
-    paramCount: 0,
-    kind: "inline" as const,
+    ...inlineSite("b.ts", "SELECT 3"),
     profiles: ["api", "worker"],
   };
   const inputs: PrepareIncrementalInput[] = [];
@@ -187,14 +179,68 @@ test("watch reuses unchanged fingerprints and scans only the changed source", as
   }
 });
 
-test("watch preserves rescanned sites and dirty fingerprints after a fatal prepare", async () => {
+test.each(["conflict", "validation", "reopen", "load"])(
+  "watch retries the full graph and both catalogs after a failed %s step",
+  async (failure) => {
+    const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-catalogs-"));
+    const state: WatchState = { session: null };
+    const inputs: PrepareIncrementalInput[] = [];
+    let pass = 0;
+    const config = () => pass > 0 && failure === "reopen"
+      ? { errorCatalog: { output: "errors.ts", schemas: ["changed"] } }
+      : {};
+    const deps = {
+      loadConfig: async () => {
+        if (pass === 1 && failure === "load") throw new Error("load");
+        return config();
+      },
+      openSession: async () => {
+        if (pass === 1 && failure === "reopen") throw new Error("reopen");
+        return { ...session("watch", []), userCfg: config() };
+      },
+      scanProject: async () => [inlineSite("a.ts", `SELECT ${pass}`)],
+      findSourceFiles: async () => [{ path: join(root, "a.ts") }],
+      prepareOnce: async (...args: unknown[]) => {
+        inputs.push(args[5] as PrepareIncrementalInput);
+        if (pass === 1 && failure === "conflict") throw new PrepareFatalError("introspect", "error-catalog-conflict");
+        return { ...result(), failures: pass === 1 ? 1 : 0 };
+      },
+    };
+    const prepare = (file: string) => prepareWatchedOnce({ ...opts(), root }, state, () => {}, () => {}, deps, [file]);
+    try {
+      writeFileSync(join(root, "other.ts"), "export {};\n");
+      await prepare("a.ts");
+      pass = 1;
+      const failed = prepare(failure === "reopen" ? "sqlx-js.config.ts" : "tsconfig.json");
+      if (failure === "validation") expect((await failed).failures).toBe(1);
+      else await expect(failed).rejects.toThrow(failure);
+
+      pass = 2;
+      await prepare("other.ts");
+      expect(inputs.at(-1)?.sites?.[0]?.query).toBe("SELECT 2");
+      expect(inputs.at(-1)?.reuseCacheFps?.size).toBe(0);
+      expect(inputs.at(-1)?.reuseEnumCatalog).toBe(false);
+      expect(inputs.at(-1)?.reuseErrorCatalog).toBe(false);
+
+      pass = 3;
+      await prepare("other.ts");
+      expect(inputs.at(-1)?.reuseCacheFps).toEqual(new Set([profileFingerprint(undefined, "SELECT 2")]));
+      expect(inputs.at(-1)?.reuseEnumCatalog).toBe(true);
+      expect(inputs.at(-1)?.reuseErrorCatalog).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["scan", "publication", "validation"])("watch retries only dirty sites after incremental %s failure", async (failure) => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-fatal-"));
   const state: WatchState = { session: null };
-  const oldA = { file: "a.ts", line: 1, column: 1, query: "SELECT old", paramCount: 0, kind: "inline" as const };
+  const oldA = inlineSite("a.ts", "SELECT old");
   const newA = { ...oldA, query: "SELECT new" };
-  const stableB = { file: "b.ts", line: 1, column: 1, query: "SELECT stable", paramCount: 0, kind: "inline" as const };
+  const stableB = inlineSite("b.ts", "SELECT stable");
   const inputs: PrepareIncrementalInput[] = [];
-  let prepares = 0;
+  let fail = false;
   writeFileSync(join(root, "a.ts"), "export {};\n");
   writeFileSync(join(root, "b.ts"), "export {};\n");
   try {
@@ -202,28 +248,34 @@ test("watch preserves rescanned sites and dirty fingerprints after a fatal prepa
       loadConfig: async () => ({}),
       openSession: async () => session("watch", []),
       scanProject: async () => [oldA, stableB],
-      scanFile: async ({ path }: ScanSourceFile) => path.endsWith("a.ts") ? [newA] : [stableB],
+      scanFile: async ({ path }: ScanSourceFile) => {
+        if (fail && failure === "scan") throw new Error("scan");
+        return path.endsWith("a.ts") ? [newA] : [stableB];
+      },
       findSourceFiles: async () => [join(root, "a.ts"), join(root, "b.ts")].map((path) => ({ path })),
       prepareOnce: async (...args: unknown[]) => {
         inputs.push(args[5] as PrepareIncrementalInput);
-        prepares++;
-        if (prepares === 2) throw new Error("artifact publish failed");
-        return result(2);
+        if (fail && failure === "publication") throw new Error("publication");
+        return { ...result(2), failures: fail ? 1 : 0 };
       },
     };
     const currentOpts = { ...opts(), root };
 
     await prepareWatchedOnce(currentOpts, state, () => {}, () => {}, deps);
-    await expect(
-      prepareWatchedOnce(currentOpts, state, () => {}, () => {}, deps, ["a.ts"]),
-    ).rejects.toThrow("artifact publish failed");
+    fail = true;
+    const failed = prepareWatchedOnce(currentOpts, state, () => {}, () => {}, deps, ["a.ts"]);
+    if (failure === "validation") expect((await failed).failures).toBe(1);
+    else await expect(failed).rejects.toThrow(failure);
+    fail = false;
     await prepareWatchedOnce(currentOpts, state, () => {}, () => {}, deps, ["b.ts"]);
 
-    expect(inputs[2]!.sites?.map((site) => site.query).sort()).toEqual([
+    expect(inputs.at(-1)?.reuseErrorCatalog).toBe(true);
+    expect(inputs.at(-1)?.reuseEnumCatalog).toBe(true);
+    expect(inputs.at(-1)?.sites?.map((site) => site.query).sort()).toEqual([
       "SELECT new",
       "SELECT stable",
     ]);
-    expect(inputs[2]!.reuseCacheFps).not.toContain(profileFingerprint(undefined, "SELECT new"));
+    expect(inputs.at(-1)?.reuseCacheFps).not.toContain(profileFingerprint(undefined, "SELECT new"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -233,12 +285,7 @@ test("watch fully rescans consumers when a local client binding changes", async 
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-client-"));
   const state: WatchState = { session: null };
   const descriptorSite = {
-    file: "a.ts",
-    line: 1,
-    column: 1,
-    query: "SELECT $1",
-    paramCount: 1,
-    kind: "inline" as const,
+    ...inlineSite("a.ts", "SELECT $1", 1),
     execution: "descriptor" as const,
   };
   const adaptiveSite = {
@@ -345,12 +392,7 @@ test("watch fully rescans when a deleted client module also owned query sites", 
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-client-delete-"));
   const state: WatchState = { session: null };
   const consumerSite = {
-    file: "a.ts",
-    line: 1,
-    column: 1,
-    query: "SELECT $1",
-    paramCount: 1,
-    kind: "inline" as const,
+    ...inlineSite("a.ts", "SELECT $1", 1),
     execution: "descriptor" as const,
   };
   const clientSite = {
@@ -396,9 +438,9 @@ test("watch fully rescans when a deleted client module also owned query sites", 
 test("watch prunes deleted sources even when the filesystem reports only a different file", async () => {
   const root = mkdtempSync(join(tmpdir(), "sqlx-js-watch-delete-"));
   const state: WatchState = { session: null };
-  const oldA = { file: "a.ts", line: 1, column: 1, query: "SELECT old", paramCount: 0, kind: "inline" as const };
-  const stableB = { file: "b.ts", line: 1, column: 1, query: "SELECT stable", paramCount: 0, kind: "inline" as const };
-  const newC = { file: "c.ts", line: 1, column: 1, query: "SELECT new", paramCount: 0, kind: "inline" as const };
+  const oldA = inlineSite("a.ts", "SELECT old");
+  const stableB = inlineSite("b.ts", "SELECT stable");
+  const newC = inlineSite("c.ts", "SELECT new");
   let latest: PrepareIncrementalInput | undefined;
   writeFileSync(join(root, "b.ts"), "export {};\n");
   writeFileSync(join(root, "c.ts"), "export {};\n");
@@ -434,6 +476,7 @@ test("watch resolves SQL file events to normalized root-relative paths", async (
     query: "SELECT old",
     paramCount: 0,
     kind: "file" as const,
+    origin: "execution" as const,
     sqlFilePath: "queries/../queries/q.sql",
   };
   const newSite = { ...oldSite, query: "SELECT new" };

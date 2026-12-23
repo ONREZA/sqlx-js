@@ -4,6 +4,8 @@ import {
   errorCatalogCoverageMessage,
   errorCatalogSkipMessage,
   type ErrorCatalog,
+  type ErrorCatalogReport,
+  type ErrorCatalogSkip,
 } from "../error-catalog";
 import {
   functionContractDiagnostics,
@@ -45,6 +47,10 @@ export type PrepareDiagnostic = {
   position?: number;
   hint?: string;
   functionSignature?: string;
+  statement?: number;
+  subtype?: ErrorCatalogSkip["subtype"];
+  condition?: string;
+  sqlState?: string;
 };
 
 export class PrepareFatalError extends Error {
@@ -108,6 +114,8 @@ export function errorCatalogDiagnostics(
 ): PrepareDiagnostic[] {
   const coverageMessage = errorCatalogCoverageMessage(catalog);
   if (!coverageMessage) return [];
+  const unknown = (skip: ErrorCatalogSkip) => skip.reason === "unsupported-form" && !skip.subtype;
+  const ordered = catalog.skips.toSorted((a, b) => Number(unknown(b)) - Number(unknown(a)));
   return [
     {
       severity: "warning",
@@ -115,14 +123,23 @@ export function errorCatalogDiagnostics(
       code: "error-catalog-partial",
       message: coverageMessage,
     },
-    ...catalog.skips.map((skip): PrepareDiagnostic => ({
+    ...ordered.map((skip): PrepareDiagnostic => ({
       severity: "warning",
       phase,
       code: `error-catalog-${skip.reason}`,
       functionSignature: skip.routine,
+      statement: skip.statement,
+      ...(skip.subtype && { subtype: skip.subtype, sqlState: skip.sqlState }),
+      ...(skip.subtype === "named-condition" && { condition: skip.condition }),
       message: errorCatalogSkipMessage(skip),
     })),
   ];
+}
+
+export function reportRethrows(catalog: ErrorCatalogReport | undefined, report: (message: string) => void): void {
+  for (const location of catalog?.rethrows ?? []) {
+    report(`${location.routine} — RAISE #${location.statement} rethrows the current exception`);
+  }
 }
 
 export function formatPrepareDiagnostic(diagnostic: PrepareDiagnostic): string {
@@ -154,7 +171,8 @@ export function formatPrepareDiagnostic(diagnostic: PrepareDiagnostic): string {
 export function formatPrepareDiagnosticCounts(
   diagnostics: readonly PrepareDiagnostic[],
 ): string {
-  const warnings = diagnostics.filter((diagnostic) => diagnostic.severity === "warning");
+  const warnings = diagnostics.filter((diagnostic) => diagnostic.severity === "warning"
+    && !(diagnostic.code?.startsWith("error-catalog-") && diagnostic.statement !== undefined));
   const errors = diagnostics.filter((diagnostic) => diagnostic.severity === "error");
   return `${formatSeverityCount("warning", warnings)}, ${formatSeverityCount("error", errors)}`;
 }
@@ -178,12 +196,14 @@ function formatSeverityCount(
 export function reportPrepareDiagnostics(
   diagnostics: readonly PrepareDiagnostic[],
   showWarnings = false,
+  catalog?: ErrorCatalogReport,
   report: (message: string) => void = console.error,
 ): void {
   for (const diagnostic of diagnostics) {
-    if (diagnostic.severity === "warning" && !showWarnings) continue;
+    if (diagnostic.severity === "warning" && !showWarnings && diagnostic.code !== "error-catalog-partial") continue;
     report(formatPrepareDiagnostic(diagnostic));
   }
+  if (showWarnings) reportRethrows(catalog, report);
 }
 
 export function formatPrepareTotals(

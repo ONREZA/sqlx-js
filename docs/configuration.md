@@ -349,12 +349,16 @@ export default defineConfig({
 });
 ```
 
-Live prepare reads installed, non-extension-owned PL/pgSQL routines from `pg_proc` in the explicitly listed schemas. It conservatively extracts only exceptions whose SQLSTATE and message can be determined statically. A generated message must match `[A-Z][A-Z0-9_]*`; dynamic expressions, formatted human messages, named conditions without a literal SQLSTATE, and unsupported forms are skipped and reported as partial coverage. `--warnings` and `--verbose` identify each routine, its exception-level `RAISE` ordinal, and the skip reason. JSON diagnostics expose the same details with stable `error-catalog-dynamic-sqlstate`, `error-catalog-dynamic-message`, `error-catalog-non-symbolic-message`, or `error-catalog-unsupported-form` codes.
+Live prepare reads installed, non-extension-owned PL/pgSQL routines from `pg_proc` in the listed schemas without executing them. `DbErrors` contains statically known SQLSTATE and message pairs. Each message must match `[A-Z][A-Z0-9_]*`. The extractor accepts both `=` and `:=` for `USING` options and recognizes dollar-quoted literals. Escaped or continued strings that require decoding stay outside exact extraction.
 
 ```sql
 RAISE EXCEPTION USING
   ERRCODE = '22023',
   MESSAGE = 'PAYMENT_ATTEMPT_CANCEL_RETRYABILITY_REQUIRED';
+
+RAISE no_data_found;
+RAISE SQLSTATE 'P7504';
+RAISE EXCEPTION USING ERRCODE = 'KQ001';
 ```
 
 The generated module contains ordinary runtime values:
@@ -369,19 +373,29 @@ export const DbErrors = {
 
 export type DbErrorName = keyof typeof DbErrors;
 export type DbError = (typeof DbErrors)[DbErrorName];
+
+export const DbSqlStates = {
+  "KQ001": "KQ001",
+  "P7504": "P7504",
+  "no_data_found": "P0002",
+} as const;
+
+export type DbSqlState = (typeof DbSqlStates)[keyof typeof DbSqlStates];
 ```
 
-Pass an entry directly to the runtime type guard:
+Use `DbErrors` to match a specific domain error. `DbSqlStates` covers standalone named conditions, literal `SQLSTATE` and single literal `USING ERRCODE` clauses without a message. The latter also accepts a PostgreSQL condition name. A code match accepts **any** error with that SQLSTATE, including errors raised by other routines or PostgreSQL itself.
 
 ```ts
 import { isPgError } from "@onreza/sqlx-js";
-import { DbErrors } from "./database/db-errors.js";
+import { DbErrors, DbSqlStates } from "./database/db-errors.js";
 
 try {
   await chargePayment();
 } catch (error) {
   if (isPgError(error, DbErrors.PAYMENT_ATTEMPT_CANCEL_RETRYABILITY_REQUIRED)) {
     // error.code and error.message are narrowed to their exact literals.
+  } else if (isPgError(error, DbSqlStates.no_data_found)) {
+    // error.code is "P0002". The message can vary.
   }
   throw error;
 }
@@ -389,7 +403,24 @@ try {
 
 The same symbolic message must always map to one SQLSTATE; live prepare reports every conflicting message in one pass, including every SQLSTATE and originating routine signature, then preserves the previous artifact snapshot. JSON diagnostics use the stable `error-catalog-conflict` code. Repeated identical pairs are deduplicated while the cache retains their originating routine signatures.
 
-This is a catalog of directly declared, statically identifiable exceptions, not an exhaustive `throws` contract for a query or routine. Extraction does not prove branch reachability or that a lazily validated PL/pgSQL body will execute successfully. PostgreSQL can also raise errors from constraints, built-ins, triggers, nested calls, permissions, concurrency, transport, and dynamic PL/pgSQL paths. Application handling should therefore match known identities without assuming all other failures are impossible.
+The extractor uses lexical statement boundaries. Prefer a quoted identifier or a different name for a variable called `raise` in complex expressions. The catalog describes explicit declarations. It cannot prove branch reachability, successful execution, or which errors can escape a routine. The static condition lookup uses PostgreSQL 16–19 error names and resolves duplicate names in PostgreSQL declaration order. It does not validate availability on a specific server.
+
+### Error coverage and diagnostics
+
+Coverage measures exact `DbErrors` pairs. Each exception contributes once, including repeated pairs. A bare `RAISE;` rethrows the current exception and contributes only to `errorCatalog.rethrows`. A routine containing only rethrows leaves coverage unchanged. Numbering starts at 1 per routine and includes rethrows, excluding lower levels such as `NOTICE` and `WARNING`.
+
+Compact output counts partial coverage as one warning and groups the skipped occurrences by reason. `--warnings` and `--verbose` include routine signatures and statement numbers, with unclassified forms first. JSON keeps the summary and each individual diagnostic. Its `errorCatalog` object contains `coverage` and the list of rethrow locations (`routine`, `statement`).
+
+| Diagnostic code | Subtype | Meaning |
+| --- | --- | --- |
+| `error-catalog-unsupported-form` | `named-condition` | Static `condition` and `sqlState` in `DbSqlStates` |
+| `error-catalog-unsupported-form` | `code-only` | Literal `sqlState` in `DbSqlStates` |
+| `error-catalog-unsupported-form` | absent | Unclassified or ambiguous syntax, including named conditions with extra options |
+| `error-catalog-dynamic-sqlstate` | absent | SQLSTATE unavailable as a plain literal |
+| `error-catalog-dynamic-message` | absent | Dynamic or formatted message |
+| `error-catalog-non-symbolic-message` | absent | Literal message outside the symbolic format |
+
+Each skip includes `functionSignature` and `statement`. Filter for `error-catalog-unsupported-form` without a `subtype` to investigate unresolved forms. With a compatible project manifest, version 2 error caches preserve their original ordinals, generic diagnostics and generated module. A full live `sqlx-js prepare` writes version 3 with `DbSqlStates`, subtypes and rethrow locations. Projects upgrading from 0.41.x must [regenerate all artifacts](./upgrades/0.42.0.md) before using cached modes.
 
 The snapshot lives at `.sqlx-js/errors/errors.json`. `prepare --offline` regenerates the configured module, `prepare --check` verifies it, and `prepare --verify` compares it with the live database without changing the worktree. The error module must not collide with declarations, function or enum catalogs, or embedded SQL output. Moving or disabling it leaves the previous TypeScript module for explicit application-owned cleanup; the next live prepare removes the disabled cache and prints a reminder.
 

@@ -1083,3 +1083,17 @@ test("ci --json keeps provider verification failures machine-readable", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.each(["github", "unix"])("diagnostics under Node flushes large Unicode %s reports", (format) => {
+  const diagnostics = Array.from({ length: 1800 }, (_, index) => ({
+    severity: "warning", phase: "introspect", code: "error-catalog-unsupported-form",
+    functionSignature: "billing.оплата(pg_catalog.text)", message: `RAISE #${index + 1} skipped: named condition no_data_found`,
+  }));
+  const r = spawnSync("node", [diagnosticsBinPath, format], {
+    input: JSON.stringify({ formatVersion: 1, ok: true, diagnostics }), encoding: "utf8",
+  });
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.stdout.trim().split("\n")).toHaveLength(diagnostics.length);
+  expect(r.stdout.match(/billing\.оплата/g)).toHaveLength(diagnostics.length);
+  expect(r.stdout).toContain("RAISE #1800 skipped");
+});

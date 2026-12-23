@@ -33,7 +33,7 @@ CLI, migrations, prepare pipeline, and application runtime share an integrated
 PostgreSQL wire implementation. Bun 1.5+ also supports an
 [experimental Bun.SQL driver](./docs/runtime.md#experimental-bun-sql-driver)
 for simple reads through `driver: "bun"` with generated `queryDescriptors`.
-See the [0.41.0 upgrade guide](./docs/upgrades/0.41.0.md) to regenerate artifacts.
+See the [0.42.0 upgrade guide](./docs/upgrades/0.42.0.md) to regenerate artifacts.
 
 ## Why sqlx-js?
 

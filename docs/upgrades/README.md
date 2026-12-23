@@ -5,6 +5,7 @@ main README can stay focused on the current API.
 
 ## Guides
 
+- [0.42.0](./0.42.0.md) — SQL literal boundaries, query IDs and error catalog regeneration.
 - [0.41.0](./0.41.0.md) — runtime descriptor format 5 and optional Bun.SQL reads.
 - [0.33.0](./0.33.0.md) — exact named-parameter objects, reserved
   `$__proto__`, and cache regeneration.
